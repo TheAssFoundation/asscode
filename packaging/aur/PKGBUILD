@@ -18,9 +18,9 @@ optdepends=('claude-code: Claude models on your Claude plan (the claude command)
             'plasma-workspace: the Usage Meter widget (local.usagemeter) for the panel or desktop')
 install=asscode.install
 # Pin the reviewed source independently of moving branches and release tags.
-_commit=68c92a41151d842766115312424d9206592f2aac
+_commit=cf04c375e179bf374a78884def36a53eda601de5
 source=("$pkgname-$_commit.tar.gz::https://codeload.github.com/TheAssFoundation/asscode/tar.gz/$_commit")
-sha256sums=('a50fb2680fd5ab2798683617a0ba215e40499ca8fc0afc061b87b84df8d12efa')
+sha256sums=('4cfc2c94a8ca58e20afee156fa71227360019e4ae1d09d6d9f3b961d487a5525')
 options=('!lto')
 
 prepare() {
