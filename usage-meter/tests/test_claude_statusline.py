@@ -113,6 +113,15 @@ class Case(unittest.TestCase):
 
 
 class WhatTheMeterReads(Case):
+    def test_invalid_share_does_not_print_a_refill_or_publish_a_partial_update(self):
+        self.feed("a", five=(30, FIVE_END), seven=(99, WEEK_END))
+        before = self.raw()
+        for bad in (False, True, -1, 101, "0", float("nan")):
+            with self.subTest(used=bad):
+                result = run(payload("a", five=(40, FIVE_END), seven=(bad, WEEK_END)), self.runtime)
+                self.assertEqual(result.stdout.strip(), "Fable")
+                self.assertEqual(self.raw(), before)
+
     def test_prints_model_and_share_left(self):
         line = self.feed("a", five=(23.5, FIVE_END), seven=(41.2, WEEK_END))
         self.assertEqual(line, "Fable · 5h 76% left · week 59% left\n")

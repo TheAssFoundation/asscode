@@ -718,6 +718,18 @@ def window_label(minutes):
     return "m%d" % minutes, "%d min" % minutes
 
 
+class InvalidLimit(ValueError):
+    """A malformed reading must not authorize work from a partial or cached report."""
+
+
+def used_percent(window, field):
+    value = window.get(field) if isinstance(window, dict) else None
+    # JSON booleans are Python ints. Check before conversion, rounding or subtraction.
+    if type(value) not in (int, float) or not 0 <= value <= 100:
+        raise InvalidLimit("invalid %s: expected a number from 0 to 100" % field)
+    return float(value)
+
+
 class CodexLimits:
     """Opt-in: ChatGPT plan limits through the Codex CLI's documented app server.
 
@@ -753,6 +765,10 @@ class CodexLimits:
     def _query(self):
         try:
             result, error = self._fetch()
+        except InvalidLimit as exc:
+            # Unlike a transport outage, a bad report invalidates the last good one.
+            self.result = None
+            result, error = None, str(exc)
         except Exception as e:
             result, error = None, type(e).__name__
         if result:
@@ -823,29 +839,35 @@ class CodexLimits:
                 proc.wait(timeout=5)
             except Exception:
                 proc.kill()
-        data = limits.get("result") or {}
-        buckets = data.get("rateLimitsByLimitId") or {"": data.get("rateLimits") or {}}
+        data = limits.get("result")
+        if not isinstance(data, dict):
+            raise InvalidLimit("invalid Codex rate-limit report")
+        buckets = data.get("rateLimitsByLimitId")
+        if buckets is None or buckets == {}:
+            buckets = {"": data.get("rateLimits")}
+        if not isinstance(buckets, dict):
+            raise InvalidLimit("invalid Codex rate-limit buckets")
         windows = []
         plan = reached = None
         for limit_id, bucket in buckets.items():
             if not isinstance(bucket, dict):
-                continue
+                raise InvalidLimit("invalid Codex rate-limit bucket")
             plan = plan or bucket.get("planType")
             reached = reached or bucket.get("rateLimitReachedType")
             name = bucket.get("limitName") or (limit_id if len(buckets) > 1 else "")
             for slot in ("primary", "secondary"):
                 window = bucket.get(slot)
-                if not isinstance(window, dict) or not isinstance(window.get("usedPercent"), (int, float)):
+                if window is None:
                     continue
+                used = used_percent(window, "usedPercent")
                 key, label = window_label(window.get("windowDurationMins"))
-                used = float(window["usedPercent"])
                 resets = window.get("resetsAt")
                 windows.append({"key": (limit_id + ":" if name else "") + key,
                                 "label": ("%s %s" % (name, label)).strip(), "used": round(used, 1),
                                 "remaining": round(max(0.0, 100.0 - used), 1),
                                 "resets_at": float(resets) if isinstance(resets, (int, float)) else None})
         if not windows:
-            return None, "the answer contained no rate-limit window"
+            raise InvalidLimit("the answer contained no rate-limit window")
         entry = {"key": "codex", "name": "ChatGPT", "updated": time.time(), "windows": windows,
                  "src": "codex app-server, account/rateLimits/read (documented; Codex's own login)",
                  "plan": plan, "reached": reached,
@@ -933,9 +955,7 @@ class ClaudeLimits:
                 key, label = 'seven_day', 'Week'
             else:
                 raise ValueError('unknown Claude limit')
-            used = row['percent']
-            if type(used) not in (float, int) or not 0 <= used <= 100:
-                raise ValueError('invalid percentage')
+            used = used_percent(row, 'percent')
             reset = row['resets_at']
             if reset is not None:
                 dt = datetime.datetime.fromisoformat(reset.replace('Z', '+00:00'))
@@ -996,9 +1016,9 @@ def read_limits(now):
             windows = []
             for wkey, label in labels:
                 window = (data.get("windows") or {}).get(wkey)
-                if not isinstance(window, dict):
+                if window is None:
                     continue
-                used = float(window["used_percentage"])
+                used = used_percent(window, "used_percentage")
                 resets = window.get("resets_at")
                 resets = float(resets) if isinstance(resets, (int, float)) else None
                 if resets is not None and resets <= now:
@@ -1060,16 +1080,15 @@ class Ai:
                         if not t['windows']:
                             t['unavailable'] = error
                 reasons.append(error)
-        for name, source in (("ChatGPT", self.codex),):
-            if source is None:
-                continue
-            source.poll(force)
-            entry = source.entry(now)
+        if self.codex:
+            # A file must not restore admission when the live reading is unavailable.
+            limits["tools"] = [t for t in limits["tools"] if t["key"] != "codex"]
+            self.codex.poll(force)
+            entry = self.codex.entry(now)
             if entry:
-                # A live answer replaces a file report for the same tool.
-                limits["tools"] = [t for t in limits["tools"] if t["key"] != entry["key"]] + [entry]
+                limits["tools"].append(entry)
             else:
-                reasons.append("%s: %s." % (name, source.error or "waiting for the first answer"))
+                reasons.append("ChatGPT: %s." % (self.codex.error or "waiting for the first answer"))
         limits["tools"].sort(key=lambda t: t["key"])
         limits["ok"] = bool(limits["tools"])
         if reasons:

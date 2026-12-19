@@ -69,6 +69,12 @@ read methods are called. If the Codex CLI is missing or signed out, the widget
 falls back to what OpenCode's records show: whether the last ChatGPT request
 hit the usage limit.
 
+For a reported window, the share used must be a number from 0 through 100.
+If a Codex window is malformed, the meter discards the entire reading and
+clears the last good result. With live queries enabled, a file cannot stand
+in for the live Codex allowance. Strict admission waits for a valid reading.
+An ordinary connection failure keeps the previous reading with its original age.
+
 Right-click the widget and choose **Refresh plan limits now** to refresh
 without waiting. A failed Claude refresh invalidates billing confirmation immediately.
 
