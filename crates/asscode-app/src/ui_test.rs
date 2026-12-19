@@ -26,10 +26,8 @@ fn widget<T: IsA<gtk::Widget> + glib::object::Cast>(root: &gtk::Widget, name: &s
 
 /// Whether a label whose text starts with `start` is anywhere under `root` (code boxes live inside the chat view).
 fn has_label_starting(root: &gtk::Widget, start: &str) -> bool {
-    if let Ok(label) = root.clone().downcast::<gtk::Label>() {
-        if label.text().starts_with(start) {
-            return true;
-        }
+    if root.clone().downcast::<gtk::Label>().is_ok_and(|label| label.text().starts_with(start)) {
+        return true;
     }
     let mut child = root.first_child();
     while let Some(current) = child {
