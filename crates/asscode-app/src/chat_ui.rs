@@ -366,12 +366,10 @@ fn draw_block(view: &gtk::TextView, block: &Block, first: bool, state: &Rc<RefCe
             } else {
                 buffer.create_mark(Some("answer-start"), &at, true);
             }
-            markdown::insert(&buffer, text);
+            markdown::insert(view, text);
         }
-        Block::Literal(text) => {
-            buffer.insert(&mut end, text.trim_end());
-            buffer.insert(&mut end, "\n");
-        }
+        // Your own messages get the same Markdown rendering as answers, so fenced code shows as a code box.
+        Block::Literal(text) => markdown::insert(view, text.trim_end()),
         Block::Tool { key, title, detail } => {
             let anchor = buffer.create_child_anchor(&mut end);
             let expander = gtk::Expander::new(Some(title));
@@ -443,7 +441,7 @@ fn update_blocks(view: &gtk::TextView, blocks: &[Block], state: &Rc<RefCell<Stat
             (Block::Text(_), Block::Text(text)) if index == old.len() - 1 => {
                 let mark = buffer.mark("answer-start").expect("drawn model block");
                 buffer.delete(&mut buffer.iter_at_mark(&mark), &mut buffer.end_iter());
-                markdown::insert(&buffer, text);
+                markdown::insert(view, text);
             }
             _ => {
                 show_blocks(view, blocks, state);

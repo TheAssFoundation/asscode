@@ -1,6 +1,17 @@
 //! Native selectable text. Never interpret model output as GTK markup or load remote content.
+//!
+//! Fenced code blocks behave like GitHub's: the fence lines are never shown, the code sits in its own box with the
+//! language name and a Copy button. Everything else is text with inline styles.
+use std::time::Duration;
+
 use gtk::prelude::*;
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Piece {
+    Text(String, Vec<&'static str>),
+    Code { lang: String, code: String },
+}
 
 pub(super) fn setup(b: &gtk::TextBuffer) {
     b.create_tag(
@@ -11,25 +22,39 @@ pub(super) fn setup(b: &gtk::TextBuffer) {
     b.create_tag(Some("em"), &[("style", &gtk::pango::Style::Italic)]);
     b.create_tag(Some("strike"), &[("strikethrough", &true)]);
     b.create_tag(Some("code"), &[("family", &"monospace"), ("background", &"#233344"), ("foreground", &"#edf6ff")]);
-    b.create_tag(
-        Some("fence"),
-        &[
-            ("paragraph-background", &"#233344"),
-            ("pixels-above-lines", &2i32),
-            ("pixels-below-lines", &2i32),
-            ("left-margin", &14i32),
-        ],
-    );
+    style_code_boxes();
 }
 
-fn spans(input: &str, mut emit: impl FnMut(&str, &[&str])) {
-    let mut styles = Vec::new();
+fn style_code_boxes() {
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(
+        ".code-block { background-color: #233344; border-radius: 8px; padding: 0 0 6px 0; }
+         .code-block .code-bar { padding: 2px 6px 0 10px; }
+         .code-block .code-text { color: #edf6ff; }",
+    );
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+fn emit(out: &mut Vec<Piece>, text: &str, styles: &[&'static str]) {
+    out.push(Piece::Text(text.to_owned(), styles.to_vec()));
+}
+
+pub(super) fn pieces(input: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut styles: Vec<&'static str> = Vec::new();
     let mut lists = Vec::new();
     let mut destinations = Vec::new();
     let mut newline = true;
+    // The code block being read: (language, text so far).
+    let mut code: Option<(String, String)> = None;
     for event in
         Parser::new_ext(input, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS)
     {
+        if let (Some((_, body)), Event::Text(t)) = (code.as_mut(), &event) {
+            body.push_str(t);
+            continue;
+        }
         let text = match event {
             Event::Start(tag) => {
                 match tag {
@@ -37,28 +62,32 @@ fn spans(input: &str, mut emit: impl FnMut(&str, &[&str])) {
                     Tag::Strong => styles.push("strong"),
                     Tag::Emphasis => styles.push("em"),
                     Tag::Strikethrough => styles.push("strike"),
-                    Tag::CodeBlock(_) => {
-                        styles.extend(["code", "fence"]);
+                    Tag::CodeBlock(kind) => {
+                        let lang = match kind {
+                            CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_owned(),
+                            CodeBlockKind::Indented => String::new(),
+                        };
+                        code = Some((lang, String::new()));
                     }
                     Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => destinations.push(dest_url),
                     Tag::List(n) => {
                         if !newline {
-                            emit("\n", &styles);
+                            emit(&mut out, "\n", &styles);
                             newline = true;
                         }
                         lists.push(n);
                     }
                     Tag::Item => {
-                        emit(&"  ".repeat(lists.len().saturating_sub(1)), &styles);
+                        emit(&mut out, &"  ".repeat(lists.len().saturating_sub(1)), &styles);
                         if let Some(Some(n)) = lists.last_mut() {
-                            emit(&format!("{n}. "), &styles);
+                            emit(&mut out, &format!("{n}. "), &styles);
                             *n = n.saturating_add(1);
                         } else {
-                            emit("• ", &styles);
+                            emit(&mut out, "• ", &styles);
                         }
                         newline = false;
                     }
-                    Tag::BlockQuote(_) => emit("│ ", &styles),
+                    Tag::BlockQuote(_) => emit(&mut out, "│ ", &styles),
                     Tag::TableHead => styles.push("strong"),
                     _ => {}
                 }
@@ -74,41 +103,39 @@ fn spans(input: &str, mut emit: impl FnMut(&str, &[&str])) {
                         styles.pop();
                     }
                     TagEnd::CodeBlock => {
-                        styles.pop();
-                        styles.pop();
+                        if let Some((lang, body)) = code.take() {
+                            out.push(Piece::Code { lang, code: body.trim_end_matches('\n').to_owned() });
+                        }
+                        newline = true;
+                        continue;
                     }
                     TagEnd::List(_) => {
                         lists.pop();
                     }
                     TagEnd::Link | TagEnd::Image => {
                         if let Some(url) = destinations.pop() {
-                            emit(&format!(" ({url})"), &styles);
+                            emit(&mut out, &format!(" ({url})"), &styles);
                             newline = false;
                         }
                     }
-                    TagEnd::TableCell => emit("   ", &styles),
+                    TagEnd::TableCell => emit(&mut out, "   ", &styles),
                     _ => {}
                 }
                 if !newline
                     && matches!(
                         end,
-                        TagEnd::Heading(_)
-                            | TagEnd::Paragraph
-                            | TagEnd::Item
-                            | TagEnd::CodeBlock
-                            | TagEnd::TableHead
-                            | TagEnd::TableRow
+                        TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item | TagEnd::TableHead | TagEnd::TableRow
                     )
                 {
-                    emit("\n", &styles);
+                    emit(&mut out, "\n", &styles);
                     newline = true;
                 }
                 continue;
             }
-            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => t,
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => t.into_string(),
             Event::Code(t) => {
                 styles.push("code");
-                emit(&t, &styles);
+                emit(&mut out, &t, &styles);
                 styles.pop();
                 newline = false;
                 continue;
@@ -118,27 +145,111 @@ fn spans(input: &str, mut emit: impl FnMut(&str, &[&str])) {
             Event::TaskListMarker(done) => if done { "☑ " } else { "☐ " }.into(),
             _ => continue,
         };
-        emit(&text, &styles);
+        emit(&mut out, &text, &styles);
         newline = text.ends_with('\n');
     }
     if !newline {
-        emit("\n", &[]);
+        emit(&mut out, "\n", &[]);
+    }
+    out
+}
+
+/// Append `text` at the end of the view's buffer: text as tagged runs, code blocks as boxes with a Copy button.
+pub(super) fn insert(view: &gtk::TextView, text: &str) {
+    let buffer = view.buffer();
+    for piece in pieces(text) {
+        match piece {
+            Piece::Text(s, tags) => {
+                let mut end = buffer.end_iter();
+                buffer.insert_with_tags_by_name(&mut end, &s, &tags);
+            }
+            Piece::Code { lang, code } => {
+                let mut end = buffer.end_iter();
+                let anchor = buffer.create_child_anchor(&mut end);
+                view.add_child_at_anchor(&code_box(view, &lang, &code), &anchor);
+                let mut end = buffer.end_iter();
+                buffer.insert(&mut end, "\n");
+            }
+        }
     }
 }
 
-pub(super) fn insert(b: &gtk::TextBuffer, text: &str) {
-    let mut end = b.end_iter();
-    spans(text, |s, tags| b.insert_with_tags_by_name(&mut end, s, tags));
+fn code_box(view: &gtk::TextView, lang: &str, code: &str) -> gtk::Box {
+    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    frame.add_css_class("code-block");
+    frame.set_margin_top(6);
+    frame.set_margin_bottom(6);
+    frame.set_margin_start(14);
+    frame.set_margin_end(14);
+    // A text view lays its children out at their natural width, so follow the view's width on each frame instead.
+    let frame_weak = frame.downgrade();
+    view.add_tick_callback(move |view, _clock| {
+        let Some(frame) = frame_weak.upgrade() else { return gtk::glib::ControlFlow::Break };
+        let wanted = (view.width() - view.left_margin() - view.right_margin() - 28).max(120);
+        if frame.width_request() != wanted {
+            frame.set_size_request(wanted, -1);
+        }
+        gtk::glib::ControlFlow::Continue
+    });
+
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bar.add_css_class("code-bar");
+    let name = gtk::Label::new(Some(if lang.is_empty() { "code" } else { lang }));
+    name.add_css_class("dim-label");
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    let copy = gtk::Button::with_label("Copy");
+    copy.add_css_class("flat");
+    copy.set_tooltip_text(Some("Copy this code block"));
+    let text = code.to_owned();
+    copy.connect_clicked(move |button| {
+        button.clipboard().set_text(&text);
+        button.set_label("Copied");
+        let again = button.clone();
+        gtk::glib::timeout_add_local_once(Duration::from_millis(1500), move || again.set_label("Copy"));
+    });
+    bar.append(&name);
+    bar.append(&copy);
+
+    let body = gtk::Label::new(Some(code));
+    body.add_css_class("code-text");
+    body.add_css_class("monospace");
+    body.set_xalign(0.0);
+    body.set_selectable(true);
+    body.set_margin_start(10);
+    body.set_margin_end(10);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&body)
+        .build();
+
+    frame.append(&bar);
+    frame.append(&scroll);
+    frame
 }
 
 #[test]
-fn code_is_literal_and_links_are_visible() {
-    let mut out = String::new();
-    spans("# Heading\n**bold** [site](https://example.org)\n\n```sh\n  **x** <b> &\n```", |s, t| {
-        if s.contains("**x**") {
-            assert!(t.contains(&"fence"));
-        }
-        out.push_str(s);
-    });
-    assert_eq!(out, "Heading\nbold site (https://example.org)\n  **x** <b> &\n");
+fn fences_are_code_pieces_without_fence_lines() {
+    let pieces =
+        pieces("# Heading\n**bold** [site](https://example.org)\n\n```bash\nls -la\n  **x** <b> &\n```\nafter");
+    assert!(pieces.contains(&Piece::Code { lang: "bash".into(), code: "ls -la\n  **x** <b> &".into() }), "{pieces:?}");
+    let text: String =
+        pieces.iter().filter_map(|piece| if let Piece::Text(s, _) = piece { Some(s.as_str()) } else { None }).collect();
+    assert!(!text.contains("```"), "fence line leaked: {text:?}");
+    assert!(!text.contains("ls -la"), "code leaked into text: {text:?}");
+    assert_eq!(text, "Heading\nbold site (https://example.org)\nafter\n");
+}
+
+#[test]
+fn indented_and_unlabelled_code_still_boxed() {
+    let pieces = pieces("    plain\n\n```\nx\n```\n");
+    assert_eq!(
+        pieces,
+        vec![
+            Piece::Code { lang: String::new(), code: "plain".into() },
+            Piece::Code { lang: String::new(), code: "x".into() },
+        ]
+    );
 }
