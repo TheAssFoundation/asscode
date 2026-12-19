@@ -12,6 +12,7 @@ asscode/
 │   ├── asscode-app/           # GTK desktop: Chat (chat_ui.rs), Memory (memory_ui.rs), Folders (folders_ui.rs + folders.rs, the managed policy), shared context settings (context_ui.rs), the GitHub page and sign-in (github_ui.rs), messages models show or speak (announce.rs), notifications (notify.rs), questions (questions_ui.rs), supervisor autostart, jobs, dialogs; assets/ (logo SVG + built-in 128 px PNG for the toolbar button)
 │   │   ├── src/ui.rs           # Main window, running build in the title bar, navigation and settings
 │   │   ├── src/backend/automatic.rs # The high, normal and low priority folders, and Automatic self assign
+│   │   ├── src/chat_ui/markdown.rs # Native selectable agent Markdown and code spans
 │   │   ├── src/chat_ui/attachments.rs # GTK picker, drops, preview and removal for each chat
 │   │   ├── src/layout.rs       # Sidebar visibility and missing icon fallbacks
 │   │   └── src/ui_test.rs      # GTK interaction and window checks

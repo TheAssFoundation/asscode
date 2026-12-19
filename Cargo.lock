@@ -36,6 +36,7 @@ dependencies = [
  "asscode-store",
  "gtk4",
  "libc",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tempfile",

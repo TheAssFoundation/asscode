@@ -466,6 +466,13 @@ fn work(
     let done = Done(chat_dir.join("running"));
     write_atomic(&chat_dir.join("run-start"), number.to_string().as_bytes())?;
     write_atomic(&done.0, pid.to_string().as_bytes())?;
+    // Release explicitly while still holding the inbox lock. A concurrent fork can
+    // retain the same open file description beyond the worker's last close.
+    let finish = |status| -> Result<i32> {
+        drop(done);
+        lock.unlock()?;
+        Ok(status)
+    };
     let first = number;
     let mut inflight = None;
     loop {
@@ -503,8 +510,7 @@ fn work(
         let _guard = inbox_lock(&chat_dir)?;
         append(store, id, &message)?;
         if code != 0 {
-            drop(done);
-            return Ok(code);
+            return finish(code);
         }
         if let Some(file) = inflight.take() {
             fs::remove_file(file)?;
@@ -519,8 +525,7 @@ fn work(
         } else if !updates::pending(&turn).is_empty() {
             number = prepare_turn(store, id, "Respond to the pending owner corrections below.", &[], true)?;
         } else {
-            drop(done);
-            return Ok(0);
+            return finish(0);
         }
     }
 }

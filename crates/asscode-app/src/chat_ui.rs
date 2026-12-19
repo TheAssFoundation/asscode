@@ -2,6 +2,7 @@
 //! model's answer, and a message box. Each message runs as its own turn process (`--chat-turn`), so the window stays
 //! responsive and Stop can end exactly that turn.
 mod attachments;
+mod markdown;
 use asscode_core::chat;
 use asscode_providers::{Provider, Status};
 use chat::attachment::Attachment;
@@ -101,6 +102,7 @@ enum Block {
     /// A speaker ("You", "Claude", "Claude (answering)").
     Name(String),
     Text(String),
+    Literal(String),
     /// A tool call: collapsed by default (an arrow opens it).
     Tool {
         key: String,
@@ -255,6 +257,7 @@ fn not_sent(messages: &[chat::Message]) -> Option<String> {
 type Rebuild = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 pub struct ChatPage {
+    pub follow: gtk::CheckButton,
     pub root: gtk::Box,
     /// Open a chat (by id) in a tab and show it.
     pub open: Rc<dyn Fn(String)>,
@@ -317,7 +320,8 @@ fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
                     blocks.push(Block::Text(answer.to_owned()));
                 }
             }
-            None => blocks.push(Block::Text(message.text.trim_end().to_owned())),
+            None if message.role == "model" => blocks.push(Block::Text(message.text.clone())),
+            None => blocks.push(Block::Literal(message.text.trim_end().to_owned())),
         }
     }
     // The answer being written looks exactly as it will when finished (the "answering" note is next to Send), so
@@ -356,6 +360,15 @@ fn draw_block(view: &gtk::TextView, block: &Block, first: bool, state: &Rc<RefCe
             buffer.insert(&mut end, "\n");
         }
         Block::Text(text) => {
+            let at = buffer.end_iter();
+            if let Some(mark) = buffer.mark("answer-start") {
+                buffer.move_mark(&mark, &at);
+            } else {
+                buffer.create_mark(Some("answer-start"), &at, true);
+            }
+            markdown::insert(&buffer, text);
+        }
+        Block::Literal(text) => {
             buffer.insert(&mut end, text.trim_end());
             buffer.insert(&mut end, "\n");
         }
@@ -426,13 +439,11 @@ fn update_blocks(view: &gtk::TextView, blocks: &[Block], state: &Rc<RefCell<Stat
                     body.set_text(detail);
                 }
             }
-            // The last text grew: only its new end is added.
-            (Block::Text(was_text), Block::Text(text))
-                if index == old.len() - 1 && text.starts_with(was_text.trim_end()) =>
-            {
-                let mut at = buffer.end_iter();
-                at.backward_char(); // before the closing newline
-                buffer.insert(&mut at, &text.trim_end()[was_text.trim_end().len()..]);
+            // Reparse only the streaming tail because closing a fence can change earlier formatting.
+            (Block::Text(_), Block::Text(text)) if index == old.len() - 1 => {
+                let mark = buffer.mark("answer-start").expect("drawn model block");
+                buffer.delete(&mut buffer.iter_at_mark(&mark), &mut buffer.end_iter());
+                markdown::insert(&buffer, text);
             }
             _ => {
                 show_blocks(view, blocks, state);
@@ -525,6 +536,9 @@ pub fn build(
         .build();
     view.set_widget_name("chat-view");
     view.buffer().create_tag(Some("who"), &[("weight", &700i32)]);
+    markdown::setup(&view.buffer());
+    let follow = gtk::CheckButton::with_label("Follow new output while the agent replies");
+    follow.set_widget_name("chat-follow");
     let transcript = gtk::ScrolledWindow::builder().child(&view).vexpand(true).hexpand(true).build();
     inner.append(&transcript);
 
@@ -1232,6 +1246,8 @@ pub fn build(
         let store = store.clone();
         let view = view.clone();
         let transcript = transcript.clone();
+        let follow = follow.clone();
+        let mut replying = None;
         let (send, stop, undo, changes, evidence, videos) =
             (send.clone(), stop.clone(), undo.clone(), changes.clone(), evidence.clone(), videos.clone());
         let rebuild_tabs = Rc::clone(&rebuild_tabs);
@@ -1334,7 +1350,7 @@ pub fn build(
             changes.set_visible(undoable > 0 || changes.is_active());
             let showing_changes = state.borrow().showing_changes;
             let adjustment = transcript.vadjustment();
-            let at_end = adjustment.value() + adjustment.page_size() >= adjustment.upper() - 40.0;
+            let position = adjustment.value();
             // What is shown: "chat:<id>" (the conversation, updated in place) or the file changes.
             let showing = match (&chat, showing_changes) {
                 (Some(chat), true) => format!("changes:{}", chat.id),
@@ -1375,9 +1391,28 @@ pub fn build(
                 }
             };
             state.borrow_mut().shown = Some(showing);
-            // Follow new output only when the reader is at the end already (or another chat was just opened).
-            if changed && (fresh || at_end) {
-                glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper() - adjustment.page_size()));
+            let done =
+                chat.as_ref().is_some_and(|c| !busy && (replying.as_ref() == Some(&c.id) || ended.contains(&c.id)));
+            replying = chat.as_ref().filter(|_| busy).map(|c| c.id.clone());
+            if !showing_changes && (changed || done) {
+                let bottom = done || (busy && follow.is_active());
+                // GTK recalculates wrapped line heights during layout, after idle callbacks.
+                let frames = std::cell::Cell::new(0);
+                let previous = std::cell::Cell::new(-1.);
+                view.add_tick_callback(move |_, _| {
+                    frames.set(frames.get() + 1);
+                    if frames.get() == 1 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    let limit = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                    if previous.replace(limit) != limit {
+                        adjustment.set_value(if bottom { limit } else { position.min(limit) });
+                    }
+                    if frames.get() < 8 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    glib::ControlFlow::Break
+                });
             }
             glib::ControlFlow::Continue
         });
@@ -1399,7 +1434,7 @@ pub fn build(
             rebuild_tabs();
         })
     };
-    ChatPage { root, open, refresh_providers }
+    ChatPage { root, open, refresh_providers, follow }
 }
 
 #[cfg(test)]

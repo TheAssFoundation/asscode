@@ -27,6 +27,7 @@ pub fn request_workspace_blur(window: &gtk::ApplicationWindow, display: &gdk::Di
 #[serde(default)]
 pub struct Layout {
     pub side_panel_hidden: bool,
+    pub pause_chat_follow: bool,
 }
 
 impl Layout {
@@ -84,6 +85,6 @@ pub fn install_fallback_icons(display: &gdk::Display) {
 fn sidebar_visibility_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     assert!(!Layout::load(dir.path()).unwrap().side_panel_hidden);
-    Layout { side_panel_hidden: true }.save(dir.path()).unwrap();
+    Layout { side_panel_hidden: true, ..Default::default() }.save(dir.path()).unwrap();
     assert!(Layout::load(dir.path()).unwrap().side_panel_hidden);
 }

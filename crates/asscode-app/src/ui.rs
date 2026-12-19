@@ -1461,6 +1461,20 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         },
         notice.clone(),
     );
+    chat_page.follow.set_active(!layout.borrow().pause_chat_follow);
+    settings_view.append(&chat_page.follow);
+    settings_view.append(&label("Always jump to the end when the reply finishes.", "muted"));
+    {
+        let layout = layout.clone();
+        let store = store.clone();
+        let notice = notice.clone();
+        chat_page.follow.connect_toggled(move |button| {
+            layout.borrow_mut().pause_chat_follow = !button.is_active();
+            if let Err(e) = layout.borrow().save(&store) {
+                notice.set_text(&format!("Could not save chat scrolling preference. {e}"));
+            }
+        });
+    }
     stack.add_named(&chat_page.root, Some("chat"));
     crate::questions_ui::watch(store.clone(), win.clone());
     crate::folders_ui::watch_opens(store.clone());

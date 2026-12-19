@@ -1150,6 +1150,29 @@ fn desktop_commits_real_operator_actions() {
         .unwrap();
     wait_for(|| view_text().contains("It builds. Done.") && row.label().unwrap().as_str() == "bash  make  ✓");
     assert!(expanders().len() == 1 && expanders()[0] == row, "the row was updated in place, not redrawn");
+    let follow = widget::<gtk::CheckButton>(&root, "chat-follow");
+    assert!(follow.is_active());
+    let scroll = widget::<gtk::TextView>(&root, "chat-view").vadjustment().unwrap();
+    let bottom = || {
+        scroll.upper() > scroll.page_size() * 2. && (scroll.upper() - scroll.page_size() - scroll.value()).abs() < 2.
+    };
+    let stream = format!(
+        "Working on it.\n[tool: bash {{\"command\":\"make\"}}]\n{}\n## Build report\n**Results** and `cargo` checks\n\n- The workspace compiled.\n- The GTK fixture opened.\n- No live model was called.\n\n### Reproduce locally\n\n```sh\necho '<sample>'\ncargo fmt --all --check\ncargo test --locked --workspace\n```\nIt builds. Done.",
+        (1..=130).map(|n| format!("Checking module {n} of 130…\n")).collect::<String>()
+    );
+    fs::write(live_dir.join("stream.txt"), &stream).unwrap();
+    wait_for(|| view_text().contains("Results and cargo"));
+    wait_for(bottom);
+    assert!(view_text().contains("echo '<sample>'"));
+    follow.set_active(false);
+    scroll.set_value(150.);
+    fs::write(live_dir.join("stream.txt"), format!("{stream}\nExtra result")).unwrap();
+    wait_for(|| view_text().contains("Extra result"));
+    for _ in 0..12 {
+        glib::MainContext::default().iteration(false);
+        thread::sleep(Duration::from_millis(15));
+    }
+    wait_for(|| (scroll.value() - 150.).abs() < 2.);
     fs::remove_file(store.join("chats").join(&live_chat.id).join("running")).unwrap();
     let messages = store.join("chats").join(&live_chat.id).join("messages.jsonl");
     let mut log = fs::read_to_string(&messages).unwrap();
@@ -1172,6 +1195,8 @@ fn desktop_commits_real_operator_actions() {
         }
         thread::sleep(Duration::from_millis(120));
     }
+    wait_for(bottom);
+    follow.set_active(true);
     assert!(expanders().len() == 1 && expanders()[0] == row, "the end of the turn redrew nothing");
     assert_eq!(view_text().matches("It builds. Done.").count(), 1, "{}", view_text());
     if let Some(path) = std::env::var_os("ASSCODE_DESKTOP_PROOF_TOOLS") {
