@@ -213,3 +213,5 @@ The first fixture lacked an editor path. Made path lookup failures explicit and 
 Busy chat accepts text and attachments. A test exposed a duplicate turn while an item was in flight. Separating waiting and sending files fixed it. Workspace tests, clippy, GTK operator, draft restart and light/dark checks passed in isolation. Provider delivery was simulated. Check the release package and live use after installation.
 
 Source 19a6391 passed GitHub CI. Clean makepkg --check passed. Local package SHA-256 739094dc64620f40f9f142787b363698ceb5db5049e615c4b5dc939d04650498. Extracted binary passed the protocol and all 20 tool checks. Next verify release provenance and public AUR tree.
+
+2026-12-19 — Archive 7928cfc matched source. Clean makepkg --check and protocol plus 20 tools passed. SHA-256 7beb41e1dcb081600745c95c0d16ef3c325c2d297327a5d977b32bd4a1fa997f. Browser fixture passed for job and chat reports after removing the source store. Packaged chat HTML identical to debug build. Verify release provenance and public trees.
