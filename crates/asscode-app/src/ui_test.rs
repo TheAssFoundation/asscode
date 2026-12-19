@@ -24,6 +24,23 @@ fn widget<T: IsA<gtk::Widget> + glib::object::Cast>(root: &gtk::Widget, name: &s
         .unwrap_or_else(|_| panic!("wrong type for GTK widget {name}"))
 }
 
+/// Whether a label whose text starts with `start` is anywhere under `root` (code boxes live inside the chat view).
+fn has_label_starting(root: &gtk::Widget, start: &str) -> bool {
+    if let Ok(label) = root.clone().downcast::<gtk::Label>() {
+        if label.text().starts_with(start) {
+            return true;
+        }
+    }
+    let mut child = root.first_child();
+    while let Some(current) = child {
+        if has_label_starting(&current, start) {
+            return true;
+        }
+        child = current.next_sibling();
+    }
+    false
+}
+
 #[track_caller]
 fn wait_for(condition: impl Fn() -> bool) {
     let context = glib::MainContext::default();
@@ -1163,7 +1180,9 @@ fn desktop_commits_real_operator_actions() {
     fs::write(live_dir.join("stream.txt"), &stream).unwrap();
     wait_for(|| view_text().contains("Results and cargo"));
     wait_for(bottom);
-    assert!(view_text().contains("echo '<sample>'"));
+    // Fenced code is a code box (a widget in the chat view), not buffer text; its fence lines are never shown.
+    assert!(!view_text().contains("```sh"), "fence line shown as text");
+    assert!(has_label_starting(&root, "echo '<sample>'"), "code block not drawn as a code box");
     follow.set_active(false);
     scroll.set_value(150.);
     fs::write(live_dir.join("stream.txt"), format!("{stream}\nExtra result")).unwrap();
