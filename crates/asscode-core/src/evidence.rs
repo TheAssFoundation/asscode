@@ -1,11 +1,11 @@
 //! Evidence pages: one self-contained HTML file per job or chat, opened in the owner's own browser. Everything needed
-//! is inside the file (images embedded), so it can be moved, kept or attached. Model text is always escaped and the
+//! is inside the file (images and videos embedded), so it can be moved, kept or attached. Model text is always escaped and the
 //! page forbids scripts, so nothing a model wrote can run.
 //! `STORE/evidence/<name>.html`.
 use crate::{chat, queue::Queue};
 use anyhow::{Context, Result};
-use base64::Engine;
 use serde_json::Value;
+use std::io::Write as IoWrite;
 use std::{
     fmt::Write as _,
     fs,
@@ -20,7 +20,7 @@ h1 { margin-bottom: .2rem }
 .sub { color: #9fb0cc; margin-top: 0 }
 figure, section.card { margin: 1.25rem 0; padding: 1rem 1.2rem; border: 1px solid #405472; border-radius: 12px; background: #243249 }
 figcaption, p { color: #cad6ea }
-img { display: block; width: 100%; max-width: 1136px; margin: .6rem 0; border-radius: 8px; background: #192135 }
+img, video { max-height: 78vh; object-fit: contain; display: block; width: 100%; max-width: 1136px; margin: .6rem 0; border-radius: 8px; background: #192135 }
 table { border-collapse: collapse; width: 100%; font-size: 14px }
 th, td { text-align: left; vertical-align: top; padding: .35rem .5rem; border-bottom: 1px solid #34465f }
 th { color: #9fb0cc; font-weight: 600 }
@@ -31,10 +31,9 @@ pre { background: #192135; padding: .8rem; border-radius: 8px; overflow-x: auto;
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem }
 .facts dt { color: #9fb0cc } .facts dd { margin: 0 }
 .answer table { margin: .6rem 0 } .answer td, .answer th { border: 1px solid #34465f }
+figure { overflow-wrap: anywhere }
 details summary { cursor: pointer; color: #9fb0cc }
 "#;
-
-const IMAGE_LIMIT: usize = 8 * 1024 * 1024;
 
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -55,14 +54,22 @@ fn escape(text: &str) -> String {
 fn markdown(text: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, html};
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let events = Parser::new_ext(text, options).map(|event| match event {
-        Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
-        other => other,
+    use pulldown_cmark::{Tag, TagEnd};
+    let mut link = false;
+    let events = Parser::new_ext(text, options).filter_map(|event| match event {
+        Event::Html(raw) | Event::InlineHtml(raw) => Some(Event::Text(raw)),
+        // Local links used to navigate back to this page with a #blocked fragment.
+        Event::Start(Tag::Link { ref dest_url, .. }) => {
+            link = dest_url.starts_with("https://") || dest_url.starts_with("http://");
+            link.then_some(event)
+        }
+        Event::End(TagEnd::Link) => link.then_some(event),
+        Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
+        other => Some(other),
     });
     let mut out = String::new();
     html::push_html(&mut out, events);
-    // Links stay links, but only to the web (no javascript: or file: targets).
-    out.replace("href=\"javascript:", "href=\"#blocked:").replace("href=\"file:", "href=\"#blocked:")
+    out
 }
 
 fn diff_html(diff: &str) -> String {
@@ -192,7 +199,7 @@ fn changes_html(runs: &[&Run]) -> String {
         return String::new();
     }
     let mut out = String::from("<section class=\"card\"><h2>File changes</h2>");
-    for (run, change) in changes {
+    for (_, change) in changes {
         let checkpoint = &change.checkpoint;
         let state = if change.undone {
             "<span class=\"muted\">undone</span>"
@@ -204,33 +211,8 @@ fn changes_html(runs: &[&Run]) -> String {
             "<span class=\"add\">new</span>"
         };
         let _ = write!(out, "<h3><code>{}</code> {state}</h3>", escape(&checkpoint.path));
-        if is_video(&checkpoint.path) && !checkpoint.deleted {
-            // Videos are not played in the page: AssCode's Open videos button hands them to the system video player.
-            let size = fs::metadata(run.undo.join(format!("{}.after", checkpoint.seq))).map_or(0, |meta| meta.len());
-            let place = run
-                .workspace
-                .as_ref()
-                .map(|workspace| workspace.join(&checkpoint.path).display().to_string())
-                .unwrap_or_default();
-            let _ = write!(
-                out,
-                "<p>Video, {:.1} MB{}. Open it with <b>Open videos</b> in AssCode (it plays in your system video player).</p>",
-                size as f64 / 1_048_576.0,
-                if place.is_empty() { String::new() } else { format!(": <code>{}</code>", escape(&place)) }
-            );
-            continue;
-        }
-        match image_type(&checkpoint.path) {
-            Some(kind) if !checkpoint.deleted => {
-                let bytes = fs::read(run.undo.join(format!("{}.after", checkpoint.seq))).unwrap_or_default();
-                if !bytes.is_empty() && bytes.len() <= IMAGE_LIMIT {
-                    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                    let _ = write!(out, "<img alt=\"{}\" src=\"data:{kind};base64,{data}\">", escape(&checkpoint.path));
-                } else {
-                    let _ = write!(out, "<p class=\"muted\">Image of {} bytes (not embedded).</p>", bytes.len());
-                }
-            }
-            _ => out.push_str(&diff_html(&change.diff)),
+        if !is_video(&checkpoint.path) && image_type(&checkpoint.path).is_none() {
+            out.push_str(&diff_html(&change.diff));
         }
     }
     out.push_str("</section>");
@@ -294,24 +276,120 @@ fn caveats(runs: &[&Run], tools_on: bool) -> Vec<String> {
     notes
 }
 
-fn page(title: &str, subtitle: &str, body: &str) -> String {
+fn header(title: &str, subtitle: &str) -> String {
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n\
-         <title>{}</title>\n<style>{STYLE}</style>\n<main>\n<h1>{}</h1>\n<p class=\"sub\">{}</p>\n{body}\n</main>\n</html>\n",
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'\">\n\
+         <title>{}</title>\n<style>{STYLE}</style>\n<main>\n<h1>{}</h1>\n<p class=\"sub\">{}</p>\n",
         escape(title),
         escape(title),
         escape(subtitle)
     )
 }
 
-fn write_page(store: &Path, name: &str, html: &str) -> Result<PathBuf> {
+fn media_type(path: &str) -> Option<&'static str> {
+    image_type(path).or_else(|| {
+        Some(match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" => "video/mp4",
+            "webm" => "video/webm",
+            "ogv" => "video/ogg",
+            "mkv" => "video/x-matroska",
+            "mov" => "video/quicktime",
+            "avi" => "video/x-msvideo",
+            _ => return None,
+        })
+    })
+}
+
+// Stream the original checkpoints into the file without building a second copy of a movie in memory.
+fn overview(out: &mut impl IoWrite, runs: &[&Run], answer: &str) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let summary = answer.trim().split("\n\n").next().unwrap_or_default();
+    let mut excerpt = summary.chars().take(600).collect::<String>();
+    if excerpt.len() < summary.len() {
+        excerpt.push('…');
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut media = Vec::new();
+    let (mut added, mut changed, mut deleted) = (0, 0, 0);
+    for run in runs.iter().rev() {
+        for change in run.changes.iter().rev() {
+            let c = &change.checkpoint;
+            if change.undone || !seen.insert(&c.path) {
+                continue;
+            }
+            if c.deleted {
+                deleted += 1;
+                continue;
+            }
+            if c.existed {
+                changed += 1;
+            } else {
+                added += 1;
+            }
+            if let Some(kind) = media_type(&c.path) {
+                media.push((kind, c, run.undo.join(format!("{}.after", c.seq))));
+            }
+        }
+    }
+    write!(
+        out,
+        r#"<section class="card answer"><h2>Change summary</h2>{}<p>{added} new · {changed} changed · {deleted} deleted · {} recorded visuals</p></section>"#,
+        markdown(&excerpt),
+        media.len()
+    )?;
+    if !media.is_empty() {
+        write!(out, "<h2>Visual evidence</h2>")?;
+    }
+    for (kind, c, path) in media {
+        let label = escape(&c.path);
+        write!(out, "<figure><figcaption>{label}</figcaption>")?;
+        let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
+        if let Ok(mut file) = file
+            && file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            let video = kind.starts_with("video/");
+            if video {
+                write!(out, r#"<video controls playsinline preload="metadata" src="data:{kind};base64,"#)?;
+            } else {
+                write!(out, r#"<img alt="{label}" src="data:{kind};base64,"#)?;
+            }
+            {
+                let mut encoder =
+                    base64::write::EncoderWriter::new(&mut *out, &base64::engine::general_purpose::STANDARD);
+                std::io::copy(&mut file, &mut encoder)?;
+                encoder.finish()?;
+            }
+            write!(out, "\">")?;
+            if video {
+                write!(
+                    out,
+                    "</video><small>If your browser cannot decode this format, choose Open videos in AssCode.</small>"
+                )?;
+            }
+        } else {
+            write!(out, "<p>Recorded media missing or empty.</p>")?;
+        }
+        write!(out, "</figure>")?;
+    }
+    Ok(())
+}
+
+fn write_page(store: &Path, name: &str, head: &str, body: &str, runs: &[&Run], answer: &str) -> Result<PathBuf> {
     let dir = store.join("evidence");
     fs::create_dir_all(&dir)?;
     let safe: String =
         name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(120).collect();
     let path = dir.join(format!("{safe}.html"));
-    fs::write(&path, html)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    {
+        let mut writer = std::io::BufWriter::new(temp.as_file_mut());
+        writer.write_all(head.as_bytes())?;
+        overview(&mut writer, runs, answer)?;
+        write!(writer, "<details><summary>Report details</summary>{body}</details></main></html>")?;
+        writer.flush()?;
+    }
+    temp.persist(&path)?;
     Ok(path)
 }
 
@@ -485,7 +563,14 @@ pub fn task_page(store: &Path, key: &str) -> Result<PathBuf> {
             "<section class=\"card\"><h2>Timeline</h2><table><tr><th>Time</th><th>State</th><th>Reason</th></tr>{timeline}</table></section>"
         );
     }
-    write_page(store, &format!("job-{key}"), &page(&task.title, "AssCode job evidence", &body))
+    write_page(
+        store,
+        &format!("job-{key}"),
+        &header(&task.title, "AssCode job evidence"),
+        &body,
+        &runs,
+        last.as_ref().and_then(|r| r["answer"].as_str()).unwrap_or_default(),
+    )
 }
 
 /// The evidence page of a chat.
@@ -536,7 +621,8 @@ pub fn chat_page(store: &Path, id: &str) -> Result<PathBuf> {
         notes.iter().map(|note| format!("<li>{}</li>", escape(note))).collect::<String>()
     );
     body.push_str("<section class=\"card answer\"><h2>Conversation</h2>");
-    for message in chat::messages(store, id) {
+    let messages = chat::messages(store, id);
+    for message in &messages {
         let who = match message.role.as_str() {
             "you" => "You",
             "steer" => "You · correction",
@@ -563,7 +649,14 @@ pub fn chat_page(store: &Path, id: &str) -> Result<PathBuf> {
     }
     body.push_str("</section>");
     body.push_str(&changes_html(&runs));
-    write_page(store, &format!("chat-{id}"), &page(&chat.title, "AssCode chat evidence", &body))
+    write_page(
+        store,
+        &format!("chat-{id}"),
+        &header(&chat.title, "AssCode chat evidence"),
+        &body,
+        &runs,
+        messages.iter().rev().find(|m| m.role == "model").map_or("", |m| m.text.as_str()),
+    )
 }
 
 #[cfg(test)]

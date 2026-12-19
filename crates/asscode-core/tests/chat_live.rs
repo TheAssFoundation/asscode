@@ -312,7 +312,7 @@ fn evidence_pages_show_the_work_and_never_run_model_text() {
     text.push_str(
         &serde_json::to_string(&chat::Message {
             role: "model".into(),
-            text: "Done <script>alert(1)</script> **ok**".into(),
+            text: "Done <script>alert(1)</script> **ok** [Visual evidence](file:///tmp/test.html)".into(),
             time: 1797070002,
             turn: Some(turn),
         })
@@ -320,7 +320,14 @@ fn evidence_pages_show_the_work_and_never_run_model_text() {
     );
     text.push('\n');
     fs::write(&messages, text).unwrap();
-    // A video the model wrote: listed on the page, never embedded; found for the system video player.
+    // The same snapshots feed the offline report and the system video player.
+    asscode_mcp::changes::record(
+        &turn_dir.join("undo"),
+        std::path::Path::new("proof.png"),
+        None,
+        include_bytes!("../../asscode-app/assets/asscode-128.png"),
+    )
+    .unwrap();
     asscode_mcp::changes::record(&turn_dir.join("undo"), std::path::Path::new("clips/run.mp4"), None, &[0u8; 2048])
         .unwrap();
     let page = fs::read_to_string(asscode_core::evidence::chat_page(store, &made.id).unwrap()).unwrap();
@@ -332,9 +339,16 @@ fn evidence_pages_show_the_work_and_never_run_model_text() {
     assert!(page.contains("bash (desktop)") && page.contains(">started<") && page.contains("file diffs and Undo"));
     assert!(!page.contains("Ran without AssCode tools"));
     assert!(
-        page.contains("clips/run.mp4") && page.contains("Open videos") && !page.contains("<video"),
+        page.contains("clips/run.mp4")
+            && page.contains("Open videos")
+            && page.contains("<video controls")
+            && page.contains("data:video/mp4;base64,"),
         "video handling"
     );
+    assert!(page.contains("media-src data:") && !page.contains("#blocked") && !page.contains("file:///"));
+    assert_eq!(page.matches("data:image/png;base64,").count(), 1);
+    assert!(page.find("Change summary").unwrap() < page.find("<video").unwrap());
+    assert!(page.find("<img").unwrap() < page.find("Report details").unwrap());
     let videos = asscode_core::evidence::videos(store, &made.id);
     assert_eq!(videos.len(), 1);
     assert_eq!(fs::read(&videos[0]).unwrap().len(), 2048);

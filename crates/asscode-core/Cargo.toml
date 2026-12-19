@@ -23,5 +23,4 @@ pulldown-cmark = { version = "0.13.6", default-features = false, features = ["ht
 base64 = "0.23.1"
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 
-[dev-dependencies]
 tempfile = "3"

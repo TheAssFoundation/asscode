@@ -225,12 +225,13 @@ your own answer; the model waits up to ten minutes, and if you skip it
 decides itself and says what it assumed.
 **Open evidence page** on any job (Review, History) or chat builds one
 self-contained HTML page (`~/.local/share/asscode/evidence/`) and opens it in
-your default browser: provider and the exact model, whether tools were on, the
-answer, tool calls with their recorded outcomes, tracked changes as diffs (images
-embedded), the timeline, and a plain "Not proven by this page" list. Model text
-is escaped and the page allows no scripts. Videos are listed, not played in the
-page: **Open videos** hands them to your system's default video player. Also
-`asscode evidence STORE JOB|CHAT`.
+your default browser. The report begins with an excerpt from the latest answer,
+tracked change counts and inline pictures and videos from the latest active
+checkpoint for each path. Deleted or undone files are excluded from the gallery.
+Desktop commands bypass checkpoints. A local link in an answer cannot import files.
+Open **Report details** for the conversation or job answer, tool outcomes,
+limitations and diffs. Scripts are blocked. **Open videos** is available for
+formats the browser cannot play. The CLI is `asscode evidence STORE JOB|CHAT`.
 **Continue in chat** on a finished job opens a chat that knows the job's
 request and answer. The CLIs never load their own global files
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`); AssCode reads them only when you
