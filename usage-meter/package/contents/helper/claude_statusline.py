@@ -113,9 +113,14 @@ def main():
     if isinstance(limits, dict):
         for key in ("five_hour", "seven_day"):
             window = limits.get(key)
-            if isinstance(window, dict) and isinstance(window.get("used_percentage"), (int, float)):
-                windows[key] = {"used_percentage": float(window["used_percentage"]),
-                                "resets_at": window.get("resets_at")}
+            if window is None:
+                continue
+            used = window.get("used_percentage") if isinstance(window, dict) else None
+            # Do not turn false into a refill or refresh a partial report.
+            if type(used) not in (int, float) or not 0 <= used <= 100:
+                windows.clear()
+                break
+            windows[key] = {"used_percentage": float(used), "resets_at": window.get("resets_at")}
     base = os.environ.get("XDG_RUNTIME_DIR")
     if base and os.path.isdir(base) and windows:
         directory = os.path.join(base, "usage-meter")

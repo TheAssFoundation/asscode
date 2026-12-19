@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+      - name: Usage Meter regressions (offline)
+        run: python3 -B -m unittest discover -s usage-meter/tests
       - name: Rust (stable)
         run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@v2
