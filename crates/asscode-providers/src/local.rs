@@ -105,6 +105,9 @@ pub fn discover(config: &Config, status: &mut crate::Status) -> Result<()> {
     }
     ensure!(!status.models.is_empty(), "No eligible models");
     status.available = true;
+    if config.ollama_network {
+        status.label = "Ollama (network)".into()
+    }
     status.account = if config.ollama_network {
         "Network server · privacy and price unverified"
     } else if guarded {
@@ -124,6 +127,7 @@ pub struct Route {
     pub one: bool,
     pub thinking: bool,
     identity: Value,
+    guard_digest: Option<String>,
     url: String,
     mode: String,
 }
@@ -147,6 +151,7 @@ impl Route {
         Ok(Self {
             model: tag.into(),
             wire: if config.ollama_network { tag.into() } else { format!("{tag}:local") },
+            guard_digest: guard.as_deref().map(asscode_mcp::qualify::digest).transpose()?,
             guard,
             web: mode == "web",
             one: limited(Some(choice)),
@@ -160,6 +165,7 @@ impl Route {
         let c = Config::load()?;
         ensure!(
             self.guard == config::ollama_guard(&c)
+                && self.guard_digest == self.guard.as_deref().map(asscode_mcp::qualify::digest).transpose()?
                 && self.url == c.ollama_url
                 && c.ollama_network == (self.mode == "network"),
             "Transport or guard changed"
@@ -169,7 +175,12 @@ impl Route {
         }
         Ok(())
     }
-    pub fn send(&self, dir: &Path, n: usize, send: impl FnOnce() -> Result<String, Stop>) -> Result<String, Stop> {
+    pub fn send(
+        &self,
+        dir: &Path,
+        n: usize,
+        send: impl FnOnce() -> Result<(String, Value), Stop>,
+    ) -> Result<String, Stop> {
         self.verify().map_err(|e| Stop::Blocked(e.to_string()))?;
         let claim = if self.one { Some(turn(dir)?) } else { None };
         let record = |state: &str| json!({"policy":1,"provider":"ollama","model":self.model,"mode":self.mode,"route":if self.guard.is_some(){"guard"}else{"http"},"identity":self.identity,"round":n,"state":state,"requests":if self.guard.is_some(){Value::Null}else{json!(1)},"cli_launches":usize::from(self.guard.is_some())});
@@ -181,7 +192,7 @@ impl Route {
             .map_err(std::io::Error::other)?;
             Ok(send())
         };
-        let value = if let Some(folder) = claim {
+        let (value, usage) = if let Some(folder) = claim {
             dispatch::dispatch_once(&folder, launch).map_err(|e| {
                 Stop::Blocked(format!(
                     "Single send already reserved or unavailable. Do not retry an uncertain outcome: {e}"
@@ -191,7 +202,9 @@ impl Route {
             launch()?
         }?;
         self.verify()?;
-        write_private(&dir.join(format!("local-{n}.complete.json")), record("completed").to_string().as_bytes())?;
+        let mut receipt = record("completed");
+        receipt["usage"] = usage;
+        write_private(&dir.join(format!("local-{n}.complete.json")), receipt.to_string().as_bytes())?;
         Ok(value)
     }
 }
@@ -233,7 +246,8 @@ pub fn diagnostic(tag: &str, test: bool) -> Result<Value> {
         let started = std::time::Instant::now();
         let raw = route
             .send(scratch.path(), 1, || match &route.guard {
-                Some(g) => crate::guard_round(g, tag, &prompt, &schema, scratch.path(), config.ollama_allow_cpu, 1),
+                Some(g) => crate::guard_round(g, tag, &prompt, &schema, scratch.path(), config.ollama_allow_cpu, 1)
+                    .map(|s| (s, Value::Null)),
                 None => Ok(http::ollama_generate(&route.url, &route.wire, &prompt, &schema, route.thinking)?),
             })
             .map_err(|e| match e {
@@ -244,6 +258,8 @@ pub fn diagnostic(tag: &str, test: bool) -> Result<Value> {
             serde_json::from_str::<Value>(&raw)? == json!({"action":"answer","answer":marker}),
             "Synthetic schema or marker mismatch"
         );
+        let receipt: Value = serde_json::from_slice(&fs::read(scratch.path().join("local-1.complete.json"))?)?;
+        report["usage"] = receipt["usage"].clone();
         report["schema_verified"] = json!(true);
         report["elapsed_ms"] = json!(started.elapsed().as_millis());
         report["cli_launches"] = json!(usize::from(guarded));

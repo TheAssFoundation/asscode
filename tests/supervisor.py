@@ -38,7 +38,11 @@ class Ollama(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         if self.path == "/api/tags":
-            self.answer({"models": [{"name": MODEL, "size": 1_000_000}]})
+            self.answer({"models": [{"name": MODEL, "digest": "a"*64, "size": 1_000_000}]})
+        elif self.path == "/api/status":
+            self.answer({"cloud":{"disabled":True}})
+        elif self.path == "/api/version":
+            self.answer({"version":"simulated"})
         elif self.path == "/api/ps":
             self.answer({"models": [{"name": MODEL}] if self.server.resident else []})
         else:
@@ -48,9 +52,13 @@ class Ollama(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         size = int(self.headers.get("Content-Length", 0))
+        if self.path == "/api/show" and 0 < size <= 16384:
+            assert json.loads(self.rfile.read(size))["model"] == MODEL+":local"
+            self.answer({"capabilities":["completion"]})
+            return
         if self.path == "/api/chat" and 0 < size <= 16384:
             self.server.prompts.append(json.loads(self.rfile.read(size))["messages"][0]["content"])
-            self.answer({"message": {"content": '{"status":"done","detail":"fixture result"}'}, "done": True})
+            self.answer({"message": {"content": '{"status":"done","detail":"fixture result"}'}, "done": True, "model": MODEL, "done_reason":"stop"})
             return
         if self.path != "/api/generate" or not 0 < size <= 16384:
             self.send_error(400)

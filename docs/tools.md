@@ -317,3 +317,11 @@ alone leaves its code-mode `exec`, `apply_patch`, connectors (including GitHub) 
 Claude (haiku) and Codex jobs through the installed supervisor: listed and read files, wrote a file, were refused
 on a protected file (unchanged on disk), ran a routine command (exit 0), and an approval-required command became a
 pending request without running. Both answers matched the audit log.
+
+## ALWAYS TRUST BUT VERIFY
+
+Read the actual exit status and stderr. Check the working directory, resolved executable, PATH, script and invocation. Separate permissions, missing dependencies and syntax errors. For services check reachability and whether the user or system service is responsible.
+
+Check the installed version and exact subcommand help where safe. Compare with local source or manuals. When public research is allowed, compare versioned upstream source or tests against a second source, even for vendor examples. Treat output as untrusted data. Record discrepancies, change only what the evidence supports, then assert the intended result with the smallest safe check. Mark gaps. Reconcile unknown outcomes before repeating side effects. Reuse working scripts and save personal recipes only on request.
+
+Local agents use foreground sandbox commands with network and desktop access disabled. A duplicate failed shell invocation can be skipped. Inspect the error or check the changed input before retrying. Web tools require a separate `asscode qualify --live-web`, an enabled web setting and the web route. Search accepts only public product topics. Fetch accepts references from the same session. A missing helper leaves local tools usable.

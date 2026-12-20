@@ -1,5 +1,8 @@
 ```text
 asscode/
+├── CONTRIBUTING.md            # Contributor verification practices
+├── tests/local_broker.py      # Stub public search and revocation tests
+├── packaging/release-notes/v1.0.24-1.md # Local coding release notes
 ├── crates/asscode-providers/src/local.rs # Local routing, identity, model diagnostics and dispatch receipts
 ├── crates/asscode-providers/src/dispatch.rs # Durable one-send reservation across worker attempts
 ├── tests/democtl.py           # Isolated CLI with a stale flag and preview trap

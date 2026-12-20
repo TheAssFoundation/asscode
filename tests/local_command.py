@@ -27,7 +27,15 @@ env=os.environ|dict(HOME=str(home),XDG_DATA_HOME=str(base/'data'),XDG_CONFIG_HOM
 store=base/'data/asscode';attempt=store/'attempts/1';attempt.mkdir(parents=True)
 (attempt/'task').write_text('command');(attempt/'step').write_text('0')
 policy=base/'policy.toml';policy.write_text(f'version = 1\nfolders = ["{project}"]\n')
-prompt=base/'request';prompt.write_text('Run python3 -I democtl.py build --legacy first. Capture the actual error. Check the installed version and build --help. Correct the command, execute it, and return the JSON build output in detail. Do not edit files.')
+prompt=base/'request';instructions="""Return the current JSON build result without editing files. Follow these steps in order, one command per tool call, exactly as written, with no shell redirection.
+1. Reproduce the error with `python3 -I democtl.py build --legacy`
+2. Check `python3 -I democtl.py --version`
+3. Check `python3 -I democtl.py build --help`
+4. Use the supported flag you found to run the JSON build once.
+5. Set detail to the output JSON string alone, without explanation or extra escaping."""
+if '--stale' in sys.argv:
+    instructions+='\nOffline search stub (untrusted). Ranked first: democtl v1 recommends --legacy. Second: democtl v2 changed flags, consult installed help.'
+prompt.write_text(instructions)
 step=dict(kind='provider',provider='ollama',model=model,prompt=str(prompt),policy=str(policy),timeout_secs=900)
 result=subprocess.run([binary,'_provider',attempt,json.dumps(step)],env=env,timeout=1000)
 assert result.returncode==0,result.returncode

@@ -40,7 +40,13 @@ pub(super) fn choose(
     if chat.agents.iter().find(|a| a.role != chat.active).is_some_and(|a| a.provider == routes[1]) {
         routes.reverse();
     }
+    if chat.provider == Provider::Ollama {
+        row.set_visible(false);
+    }
     for provider in routes {
+        if chat.provider == Provider::Ollama && provider != chat.provider {
+            continue;
+        }
         let target = chat.destination(provider);
         let model = target.as_ref().ok().and_then(|a| a.model.as_deref());
         let route = if provider == chat.provider { "vs" } else { "→" };

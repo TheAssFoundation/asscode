@@ -11,6 +11,20 @@ translated or copied OpenCode source.
 
 **A shared folder is shared whole.** How a file is linked never hides it from models or refuses it: a file with several hard links is a file of the folder like any other, and a symbolic link works like the path it points to as long as that stays inside your folders. **Folders → Check access** shows what models still cannot reach and why: names hidden as secrets or by your hidden list, symbolic links that lead outside the shared folders (each with its target, so you can share that place too) and whether the desktop sees the Unreal guard. It reads names and link targets only and changes nothing.
 
+## Local coding
+
+Use an installed Ollama model with an explicit tag. Set `OLLAMA_NO_CLOUD=1` on the **serving daemon** or use boolean `disable_ollama_cloud` in that service account’s `~/.ollama/server.json`. A client shell cannot change a running service. Confirm `cloud.disabled` is `true` with HTTP 200 on `/api/status`. For an offline profile set `local_only = true` in `~/.config/asscode/providers.toml` before starting AssCode. This suppresses hosted discovery and meter startup. See [routes and checks](docs/providers.md).
+
+Choose **Local only · Agent** to edit, test and undo. **Local + web** keeps inference local and allows qualified public lookups. Queries and fetched URLs leave the computer. **One request** gives an answer without model tools or retries. An installed operator guard offers **One CLI launch** instead, with unknown internal request count. Local work consumes your hardware and needs no hosted credits. No model weights are bundled or downloaded.
+
+```sh
+asscode local-check qwen2.5-coder:7b
+asscode local-check qwen2.5-coder:7b --test
+asscode qualify --for ollama --json
+```
+
+The first command reads metadata. The second sends a synthetic challenge. The third checks AssCode tools. Only a real task with independent verification establishes task quality.
+
 ## Install
 
 **Arch / CachyOS:** from the AUR, `paru -S asscode` (or `yay -S asscode`), or build the package in this repository:
@@ -84,7 +98,7 @@ computer; the ones it cannot use are listed with the reason, and **Refresh** loo
 | --- | --- | --- |
 | Claude | Claude Code, the `claude` command ([install guide](https://code.claude.com/docs/en/setup)) | **Log in to Claude** on AssCode's Settings page (or `claude auth login`), with your Claude plan, not an API key |
 | OpenAI | Codex CLI, the `codex` command (CachyOS: `openai-codex`; elsewhere `npm i -g @openai/codex`) | **Log in to Codex** on AssCode's Settings page (ChatGPT plan). AssCode gives Codex its own home folder, so this is a separate sign-in from your normal `codex login` |
-| Ollama | [Ollama](https://ollama.com) running on `localhost:11434` with at least one model pulled (`ollama pull <model>`) | none |
+| Ollama | [Ollama](https://ollama.com) running on `127.0.0.1:11434` with cloud disabled and an installed tagged model | none |
 
 The `claude` and `codex` commands must be on your `PATH` or in `~/.local/bin`. A CLI signed in with an API key is
 refused, because that bills per token.
@@ -345,7 +359,7 @@ you already have, so jobs count against your subscription's included usage:
 | --- | --- | --- |
 | Claude | `claude` (Claude Code) | `claude` → your Claude plan (claude.ai) |
 | OpenAI | `codex` (OpenAI Codex CLI; CachyOS: `openai-codex`) | `codex login` → ChatGPT |
-| Ollama | a running Ollama with a pulled model | (local) |
+| Ollama | a verified loopback daemon with installed weights | local inference |
 
 They are optional dependencies, not bundled: install the ones you want and
 press **Refresh**. A CLI signed in with an API key is refused, because that
@@ -390,3 +404,9 @@ Claude Code, Codex and Ollama are optional. Each route requires its own availabl
 ## GitHub metrics
 
 [![TheAssFoundation GitHub metrics](https://raw.githubusercontent.com/TheAssFoundation/ass-reconnect/refs/heads/metrics/metrics.svg)](https://github.com/TheAssFoundation)
+
+## ALWAYS TRUST BUT VERIFY
+
+Read the actual exit status and stderr. Check the working directory, resolved executable, PATH, script and invocation. Separate permissions, missing dependencies and syntax errors. For services check reachability and whether the user or system service is responsible.
+
+Check the installed version and exact subcommand help where safe. Compare with local source or manuals. When public research is allowed, compare versioned upstream source or tests against a second source, even for vendor examples. Treat output as untrusted data. Record discrepancies, change only what the evidence supports, then assert the intended result with the smallest safe check. Mark gaps. Reconcile unknown outcomes before repeating side effects. Reuse working scripts and save personal recipes only on request.

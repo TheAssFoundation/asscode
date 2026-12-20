@@ -6,6 +6,8 @@ tag = 'test:4b'
 row = dict(name=tag,model=tag,digest='a'*64)
 mode = 'ok'
 sends = []
+arrived=threading.Event()
+resume=threading.Event()
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -22,6 +24,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path in ['/api/generate','/api/chat']:
             sends.append(self.path)
             assert data['model']==tag+':local' and not data['truncate'] and not data['shift']
+            if mode=='killed':
+                arrived.set();resume.wait(15);return
             if mode=='lost': return
             response = dict(done=True,done_reason='stop',model=tag)
             if self.path=='/api/generate':
@@ -62,5 +66,24 @@ with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(('127.0.0.1',
         assert outcomes.count(0)==int(mode=='ok'),(mode,outcomes)
         assert len(list((home/mode).glob('attempts/*/local-1.complete.json')))==int(mode=='ok')
         assert not list((home/mode).glob('attempts/*/reviewing'))
+    mode='killed';sends.clear()
+    attempt=home/mode/'attempts/0';attempt.mkdir(parents=True)
+    (attempt/'task').write_text('single');(attempt/'step').write_text('0')
+    with subprocess.Popen([binary,'_provider',attempt,step],env=env) as child:
+        try:
+            assert arrived.wait(10)
+            child.terminate();assert child.wait(timeout=5)<0
+        finally:resume.set()
+    assert worker(1)!=0 and sends==['/api/chat']
+    assert not list(attempt.glob('*.complete.json'))
+    guard=home/'.config/agent-rules/bin/intern';guard.parent.mkdir(parents=True)
+    guard.write_text('#!/bin/sh\necho attempted >> "$HOME/guard.log"\nexit 3\n');guard.chmod(0o700)
+    mode='busy';sends.clear()
+    assert worker(1)!=0 and not (home/'guard.log').exists()
+    # Admission on the fixed guard origin gets a separate test. No guarded call may use this alternate port.
+    assert not sends
+    helper=pathlib.Path(__file__).resolve().parents[1]/'usage-meter/package/contents/helper/usage_meter_helper.py'
+    state=json.loads(subprocess.check_output([sys.executable,helper,'--once','--no-gpu','--live-limits'],env=env,timeout=10))
+    assert not state['live_limits'] and not state['ai']['tools']
     server.shutdown()
-    print('PASS 10 schema cases, metadata only and 9 worker races with restart')
+    print('PASS 10 schema cases, metadata only and 9 worker races with restart, killed worker, guard origin and local meter')

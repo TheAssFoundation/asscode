@@ -4,8 +4,7 @@
 # then: review state, the fix on disk, tool calls, diff, evidence page, the "ready for review" notification,
 # approve (History) and undo. Costs one small model request on the owner's plan. Exit 0 when every stage passed.
 # Usage: scripts/e2e-job.sh [claude|openai|ollama] [asscode-bin-dir]   (default: claude, ~/.local/bin = the installed build)
-# ollama runs qwen2.5-coder:7b through the local-model guard; E2E_OLLAMA_CPU=1 lets it run on the CPU while the GPU is busy,
-# E2E_OLLAMA_MODEL picks another model.
+# Ollama requires an explicit E2E_OLLAMA_MODEL and absolute binary directory. A present guard always applies.
 set -u
 if [ "${1:-}" = ollama ]; then
     [[ ${E2E_OLLAMA_MODEL:-} =~ ^[a-zA-Z0-9._/-]+:[a-zA-Z0-9._-]+$ && ${2:-} = /* && -x $2/asscode && -x $2/asscode-desktop ]] || exit 2
@@ -39,6 +38,7 @@ if [ "$PROVIDER" = ollama ]; then
     if [ -e "$guard" ]; then ln -s "$guard" "$HOME/.config/agent-rules/bin/intern" || exit 1; fi
     export XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache" XDG_STATE_HOME="$T/state"
     mkdir -p "$T/config/asscode"
+    echo local_only=true > "$T/config/asscode/providers.toml"
     "$BIN/asscode" qualify --for ollama --json >"$T/tools.json" || { echo "Tool qualification failed in $T";exit 1; }
     cp "$P/test_calc.py" "$T/original-test.py"
     if (cd "$P" && python3 -B test_calc.py) >"$T/before.log" 2>&1;then exit 1;fi

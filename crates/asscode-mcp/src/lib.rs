@@ -553,7 +553,11 @@ impl AssCodeTools {
     ) -> Result<CallToolResult, McpError> {
         match result {
             Ok(text) => {
-                let summary = if text.len() > 200 { format!("{} bytes of output", text.len()) } else { text.clone() };
+                let summary = if text.len() > 200 || (self.state.local && tool.starts_with("web_")) {
+                    format!("{} bytes of output", text.len())
+                } else {
+                    text.clone()
+                };
                 self.record(tool, args, "ok", &summary);
                 ok(text)
             }
@@ -1926,6 +1930,12 @@ impl AssCodeTools {
             return Err("give a non-empty value of at most 2000 characters".into());
         }
         let store = &self.state.store;
+        if self.state.local {
+            let qualified = qualify::qualified_tools().map_err(|_| "Web qualification unavailable")?;
+            if !qualified.contains(&format!("web_{command}")) {
+                return Err("Web revoked. Continue locally.".into());
+            }
+        }
         if !asscode_store::settings::load(store).web {
             if self.state.local {
                 return Err("Web revoked. Continue locally.".into());
@@ -2925,7 +2935,13 @@ impl AssCodeTools {
                     }
                     text
                 })
-                .map_err(|_| "Search unavailable. Continue locally.".to_string());
+                .map_err(|e| {
+                    if e.starts_with("Web revoked.") {
+                        "Web revoked. Continue locally.".to_string()
+                    } else {
+                        "Search unavailable. Continue locally.".to_string()
+                    }
+                });
             return self.finish("web_search", json!({"query":"[redacted]"}), result);
         }
         let log = json!({"query": args.query.chars().take(200).collect::<String>()});
@@ -2976,7 +2992,13 @@ impl AssCodeTools {
                         p["text"].as_str().unwrap_or_default().chars().take(1150).collect::<String>()
                     )
                 })
-                .map_err(|_| "Fetch unavailable. Continue locally.".to_string());
+                .map_err(|e| {
+                    if e.starts_with("Web revoked.") {
+                        "Web revoked. Continue locally.".to_string()
+                    } else {
+                        "Fetch unavailable. Continue locally.".to_string()
+                    }
+                });
             return self.finish("web_fetch", json!({"url":"[redacted]"}), result);
         }
         let log = json!({"url": args.url.chars().take(300).collect::<String>()});
@@ -3090,6 +3112,21 @@ impl AssCodeTools {
     }
 }
 
+/// Only an observed command failure can suppress a repeat. A transient read or a changed workspace can warrant another check.
+pub fn stale_shell_failure(text: &str) -> bool {
+    text.contains("exit status ")
+        && ![
+            "NETWORK IS OFF",
+            "switched network on",
+            "temporarily unavailable",
+            "timed out",
+            "busy",
+            "workspace changes applied",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
+}
+
 // `router = self.tool_router`: the default would build a fresh, unfiltered router per call (found by the suite).
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for AssCodeTools {
@@ -3112,13 +3149,9 @@ impl ServerHandler for AssCodeTools {
         let mut reply = self.tool_router.call(call).await?;
         if let rmcp::model::CallToolResponse::Complete(result) = &mut reply {
             if shell
+                && updates::pending(self.state.audit_path.parent().unwrap()).is_empty()
                 && result.is_error == Some(true)
-                && result.content.iter().filter_map(|c| c.as_text()).any(|t| {
-                    !t.text.contains("NETWORK IS OFF")
-                        && !t.text.contains("switched network on")
-                        && t.text.contains("exit status ")
-                        && !["temporarily unavailable", "timed out", "busy"].iter().any(|s| t.text.contains(s))
-                })
+                && result.content.iter().filter_map(|c| c.as_text()).any(|t| stale_shell_failure(&t.text))
             {
                 *self.state.last_failed.lock().unwrap() = Some(key);
             }

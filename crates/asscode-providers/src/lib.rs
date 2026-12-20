@@ -240,17 +240,12 @@ pub fn ollama_hints(status: &Status) -> Vec<String> {
         return vec![];
     }
     let mut hints = vec![format!("Ollama (optional, local models): {}", status.note)];
-    if status.note.contains("not reachable") {
+    if status.note.contains("not reachable") || status.note.contains("Connection refused") {
         hints.push(
-            "Start it, now and at every login: systemctl --user enable --now ollama \
-             (installed as a system service instead: sudo systemctl enable --now ollama)"
-                .into(),
+            "Check the actual service scope with systemctl status ollama or systemctl --user status ollama.".into(),
         );
     }
-    hints.push(
-        "Get a model: ollama pull <model> (for example qwen2.5-coder:7b), then try it: ollama run <model>".into(),
-    );
-    hints.push("AssCode lists the new models the next time it starts.".into());
+    hints.push("Check installed tags with ollama list on the verified endpoint. Use asscode local-check MODEL:TAG for metadata. Nothing is downloaded.".into());
     hints
 }
 
@@ -595,6 +590,8 @@ pub struct Observed {
 pub struct Session {
     #[serde(default)]
     pub fork: bool,
+    #[serde(default)]
+    pub command_rule: u8,
     pub id: Option<String>,
     /// A turn has completed, so the next one resumes.
     pub started: bool,
@@ -734,7 +731,11 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
             owner_tools.join("; ")
         )
     };
-    let given = owner_instructions(job.tools.as_ref());
+    let given = if route.is_some() {
+        instruction_set(asscode_store::settings::global_instructions_path(), tools, &[], true)
+    } else {
+        owner_instructions(tools)
+    };
     let before = rules_owned.chars().count();
     let roster = mcp
         .as_ref()
@@ -755,7 +756,8 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
     let rules = rules_owned.as_str();
     // A resumed Codex thread already has the rules from its first turn.
     let resumed = chat.as_ref().is_some_and(|(_, session)| session.started);
-    let framed = if resumed && job.provider == Provider::OpenAi && mcp.is_some() {
+    let old_rule = chat.as_ref().is_some_and(|(_, session)| session.command_rule < 1);
+    let framed = if resumed && old_rule && job.provider == Provider::OpenAi && mcp.is_some() {
         // A thread started by an older build has never received the new rule.
         format!("{check}\n\n---\n\n{}", job.prompt)
     } else if resumed {
@@ -795,6 +797,9 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
             enforce_builtins_off(&observed, Provider::Claude, mcp.as_ref())?;
             if let Some(session) = session {
                 session.accept(observed.session.as_deref())?;
+                if mcp.is_some() {
+                    session.command_rule = 1;
+                }
             }
             model_used = observed.model.clone();
             usage = observed.usage;
@@ -807,6 +812,9 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
             usage = observed.usage;
             if let Some(session) = session {
                 session.accept(observed.session.as_deref())?;
+                if mcp.is_some() {
+                    session.command_rule = 1;
+                }
             }
             observed.answer
         }
@@ -837,19 +845,18 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
                 let answer = route.send(dir, 1, || match &route.guard {
                     Some(guard) => {
                         ollama_guarded(guard, &prompt, &route.model, config.ollama_allow_cpu, dir, &mut stream)
+                            .map(|s| (s, Value::Null))
                     }
                     None => {
                         let mut seen = String::new();
-                        Ok(http::ollama_chat(&config.ollama_url, &route.wire, &prompt, &mut |text| {
+                        Ok(http::ollama_chat(&config.ollama_url, &route.wire, &prompt, route.thinking, &mut |text| {
                             seen.push_str(text);
                             ensure!(runaway(&seen).is_none(), "Repeated output");
                             Ok(())
                         })?)
                     }
                 })?;
-                if route.guard.is_none() {
-                    stream.push(&answer)?;
-                }
+                stream.push(&answer)?;
                 answer
             }
         }
@@ -944,6 +951,9 @@ fn instructions_from(global: Option<PathBuf>, tools: Option<&ToolAccess>) -> Giv
 }
 
 fn instructions_with(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources: &[Source]) -> Given {
+    instruction_set(global, tools, sources, false)
+}
+fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources: &[Source], local: bool) -> Given {
     let mut given = Given::default();
     if let Some(path) = global {
         given.own(&path, "The owner's instructions for every AssCode session", "AssCode");
@@ -976,7 +986,7 @@ fn instructions_with(global: Option<PathBuf>, tools: Option<&ToolAccess>, source
             "\nLinux {} sandbox · /usr/bin tools: {present} · GPU setting: {} · network setting: {}",
             std::env::consts::ARCH,
             settings.gpu,
-            settings.network
+            !local && settings.network
         ));
         let workspace = &profile.workspace;
         let roots = profile.folder_roots();
@@ -1054,6 +1064,10 @@ fn instructions_with(global: Option<PathBuf>, tools: Option<&ToolAccess>, source
             if !memory.is_empty() {
                 given.text.push_str(&format!("\n\n{memory}"));
             }
+        }
+        if local {
+            given.text.push_str("\nRead project documentation first. Only foreground Bash is available. No network shell or desktop access. Never print secrets.");
+            return given;
         }
         let settings = asscode_store::settings::load(&access.store);
         given.text.push_str(&format!(
@@ -1313,7 +1327,7 @@ pub fn claude(
     }
     tools.clear();
     // A chat keeps its session on disk (in Claude's own session store) so the next turn can resume it.
-    if let Some(Session { id: Some(id), started, fork }) = session {
+    if let Some(Session { id: Some(id), started, fork, .. }) = session {
         args.retain(|arg| arg != "--no-session-persistence");
         args.push(if *started { "--resume".into() } else { "--session-id".into() });
         args.push(id.clone());
@@ -1731,7 +1745,9 @@ fn ollama_guarded(
     }
     let value: Value = serde_json::from_slice(&fs::read(&out)?).context("the guard returned invalid JSON")?;
     let answer = value["answer"].as_str().context("the guard's answer has no text")?.to_owned();
-    stream.push(&answer)?;
+    if answer.trim().is_empty() || value.as_object().is_none_or(|v| v.len() != 1) {
+        return Err(Stop::Failed(anyhow::anyhow!("Invalid guard answer")));
+    }
     Ok(answer)
 }
 
@@ -1773,7 +1789,8 @@ fn ollama_with_tools(
     let mut complete = |prompt: &str, schema: &str| -> std::result::Result<String, Stop> {
         round += 1;
         route.send(dir, round, || match guard {
-            Some(guard) => guard_round(guard, &route.model, prompt, schema, dir, config.ollama_allow_cpu, round),
+            Some(guard) => guard_round(guard, &route.model, prompt, schema, dir, config.ollama_allow_cpu, round)
+                .map(|s| (s, Value::Null)),
             None => Ok(http::ollama_generate(&config.ollama_url, &route.wire, prompt, schema, route.thinking)?),
         })
     };
@@ -2207,11 +2224,11 @@ mod launch_tests {
     fn ollama_hints_name_the_usual_fixes() {
         let down = Status { note: "Ollama is not reachable at http://127.0.0.1:11434".into(), ..Status::default() };
         let hints = ollama_hints(&down).join("\n");
-        assert!(hints.contains("systemctl --user enable --now ollama") && hints.contains("ollama pull"), "{hints}");
+        assert!(hints.contains("systemctl --user status ollama") && hints.contains("ollama list"), "{hints}");
         let empty =
             Status { note: "Ollama has no models installed (`ollama pull <model>`)".into(), ..Status::default() };
         let hints = ollama_hints(&empty).join("\n");
-        assert!(!hints.contains("systemctl") && hints.contains("ollama run <model>"), "{hints}");
+        assert!(!hints.contains("systemctl") && hints.contains("asscode local-check"), "{hints}");
         assert!(ollama_hints(&Status { available: true, ..Status::default() }).is_empty());
     }
 
@@ -2284,7 +2301,7 @@ fn ordered_image_batches() -> Result<()> {
             assert!(STANDARD.decode(b["source"]["data"].as_str().unwrap())? == fs::read(&paths[i])?);
         }
         for started in [false, true] {
-            let session = Session { id: Some("test".into()), started, fork: false };
+            let session = Session { id: Some("test".into()), started, fork: false, command_rule: 0 };
             let mut args = vec!["exec", "--ephemeral"];
             codex_attachments(&mut args, Some(&session), &paths[..n])?;
             let mut expected = vec!["exec"];
@@ -2329,6 +2346,9 @@ impl Session {
 }
 
 pub fn review_support(provider: Provider, fork: bool) -> Result<()> {
+    if provider == Provider::Ollama && !fork {
+        return Ok(());
+    }
     let (name, options, flag): (&str, &[&str], &str) = match provider {
         Provider::Claude => ("claude", &["--help"], "--fork-session"),
         Provider::OpenAi => ("codex", &["exec", "fork", "--help"], "exec fork"),
@@ -2411,7 +2431,7 @@ fn display_command(exe: &Path, args: &[&str], session: &Session) -> String {
 fn verified_branches() -> Result<()> {
     let parent = new_uuid()?;
     let child = new_uuid()?;
-    let mut session = Session { id: Some(parent.clone()), started: true, fork: true };
+    let mut session = Session { id: Some(parent.clone()), started: true, fork: true, command_rule: 0 };
     let mut args = vec!["exec", "--json", "--ephemeral"];
     codex_attachments(&mut args, Some(&session), &[])?;
     assert_eq!(args, ["exec", "--json", "fork", &parent, "-"]);
@@ -2504,7 +2524,7 @@ else:
     let dir = tempfile::tempdir()?;
     let parent = "00000000-0000-4000-8000-000000000001";
     fs::write(root.join(parent), "parent-only")?;
-    let mut s = Session { id: Some(parent.into()), started: true, fork: true };
+    let mut s = Session { id: Some(parent.into()), started: true, fork: true, command_rule: 0 };
     let call = |n: &str, s: &Session| -> Result<Observed> {
         let mut stream = Stream::create(&dir.path().join(n))?;
         let result = if std::env::var("ASSCODE_TEST_TRANSCRIPTS")? == "codex" {

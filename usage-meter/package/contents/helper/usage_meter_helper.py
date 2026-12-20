@@ -1244,6 +1244,21 @@ def wait_for_lock(lock, state_path, parent, live, takeover):
             time.sleep(2.0)
 
 
+def local_profile():
+    """The packaged service and the widget must also respect local-only profiles."""
+    import tomllib
+    config = os.environ.get("XDG_CONFIG_HOME", "")
+    if not os.path.isabs(config):
+        config = os.path.expanduser("~/.config")
+    try:
+        with open(os.path.join(config, "asscode", "providers.toml"), "rb") as stream:
+            return tomllib.load(stream).get("local_only", False) is not False
+    except FileNotFoundError:
+        return False
+    except (ValueError, OSError):
+        return True
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--once", action="store_true")
@@ -1258,6 +1273,9 @@ def main():
     ap.add_argument("--live-limits", action="store_true",
                     help="query Claude Code /usage and the Codex CLI app server (off by default)")
     args = ap.parse_args()
+    if local_profile():
+        args.no_ai = True
+        args.live_limits = False
     fast = min(60.0, max(0.5, args.fast))
     slow = max(fast, args.slow)
     ai_every = max(10.0, args.ai)
@@ -1299,6 +1317,9 @@ def main():
         do_slow = last_slow is None or mono - last_slow >= slow - 0.01 or args.once
         if do_slow:
             last_slow = mono
+        if ai is not None and do_slow and local_profile():
+            ai = None
+            ai_data = {"ok": False, "why": "local-only profile", "tools": []}
         if ai is not None and (last_ai is None or mono - last_ai >= ai_every - 0.01):
             last_ai = mono
             ai_data = ai.collect()

@@ -324,7 +324,7 @@ fn qualify(
     summary["web_requested"] = json!(live_web);
     summary["ollama_model_checked"] = json!(false);
     asscode_mcp::qualify::save(&record)?;
-    if !tools_only {
+    if !tools_only && !asscode_providers::Config::load()?.local_only {
         let config = asscode_providers::Config::load()?;
         let mut clis = serde_json::Map::new();
         for provider in [asscode_providers::Provider::Claude, asscode_providers::Provider::OpenAi] {

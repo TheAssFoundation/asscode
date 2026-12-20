@@ -141,7 +141,18 @@ impl Chat {
         }
     }
     pub fn destination(&self, provider: Provider) -> Result<Agent> {
-        ensure!(provider != Provider::Ollama && self.provider != Provider::Ollama, "Unsupported provider");
+        if self.provider == Provider::Ollama || provider == Provider::Ollama {
+            ensure!(self.provider == provider, "Ollama reviews stay on the selected route");
+            ensure!(self.model.is_some(), "Choose an installed model first");
+            return Ok(Agent {
+                role: self.agents.iter().map(|a| a.role).max().unwrap_or(self.active).max(self.active) + 1,
+                provider,
+                model: self.model.clone(),
+                session: Session::default(),
+                parent: Some(self.active),
+                checkpoint: 0,
+            });
+        }
         if let Some(other) = self.agents.iter().rev().find(|a| a.provider == provider && a.role != self.active) {
             return Ok(other.clone());
         }
@@ -173,6 +184,7 @@ pub fn enqueue(store: &Path, reference: &str, provider: Provider, limit: u8) -> 
     lock.try_lock().context("Chat busy")?;
     let _inbox = inbox_lock(&root)?;
     let (source, chat) = resolve(store, reference)?;
+    ensure!(provider != Provider::Ollama || limit == 1, "Request one local review at a time");
     let target = chat.destination(provider)?;
     available(&target)?;
     let n = prepare(store, &chat, source, target, limit)?;
@@ -271,6 +283,13 @@ fn prepare(store: &Path, chat: &Chat, source: Report, target: Agent, limit: u8) 
         }
         write_atomic(&stage.join("attachments.txt"), metadata.as_bytes())?;
         write_atomic(&stage.join("image-count"), count.to_string().as_bytes())?;
+    }
+    if target.provider == Provider::Ollama {
+        ensure!(!stage.join("image-count").exists(), "Local review is text only");
+        ensure!(
+            prompt.chars().count() <= asscode_providers::local_tools::PROMPT_BUDGET / 3,
+            "Review packet exceeds the local context budget"
+        );
     }
     let request = Request { source, target, remaining: limit - 1, from: chat.active };
     write_atomic(&stage.join("review.json"), &serde_json::to_vec(&request)?)?;

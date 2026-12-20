@@ -52,7 +52,7 @@ Record differences, verify the expected state independently, and reconcile unkno
 pub const RULES: &str = "You are a local assistant working through AssCode, one step per reply. Reply with exactly one \
 JSON object. To use a tool: {\"thought\":\"<what you know and what to do next>\",\"action\":\"tool\",\"tool\":\"<name>\",\
 \"arguments\":{...}}. When you are done: {\"thought\":\"...\",\"action\":\"answer\",\"answer\":\"<your answer to the owner>\"}. \
-Run relevant checks with bash. A test passes only with an observed assertion and successful exit. Use foreground Bash in the sandbox. No desktop or network shell. Never print secrets. \
+Run relevant checks with bash. A test passes only with an observed assertion and successful exit. Use foreground Bash in the sandbox. Bash returns stderr separately. Keep the owner’s exact commands, without adding redirects. No desktop or network shell. Never print secrets. \
 File paths are relative to the workspace (\".\" is its root). Look at real files \
 instead of guessing; state as fact only what a tool result showed you. Never say a command ran unless a tool returned \
 its exit status. Prefer edit_file for small changes. Rule files (AGENTS.md, \
@@ -280,7 +280,12 @@ pub fn instructions(text: &str) -> String {
 
 /// The prompt for the next round: rules, tools, the task and the steps so far, within `PROMPT_BUDGET` characters.
 fn prompt(rules: &str, catalog: &str, task: &str, steps: &[Step], required: &str) -> Result<String, Stop> {
-    let foot = format!("{required}\nReply with the next JSON object.");
+    let guide = if steps.last().is_some_and(|s| s.tool == "bash" && !s.reply.is_error) {
+        "Use the successful output now. Do not repeat a completed diagnostic. If the requested result is present, answer now with the evidence."
+    } else {
+        ""
+    };
+    let foot = format!("{required}\n{guide}\nReply with the next JSON object.");
     let available = PROMPT_BUDGET.saturating_sub(rules.chars().count() + foot.chars().count() + 132);
     // Drop descriptions before shortening a task or losing a correction. The
     // schema still gives the model every allowed tool and argument.
@@ -419,7 +424,12 @@ fn parse_round(text: &str, job: bool) -> Result<Action, String> {
 /// An immediate replay of the same failed shell invocation adds no evidence.
 fn repeats_failed_shell(steps: &[Step], name: &str, arguments: &Value) -> bool {
     matches!(name, "bash" | "run_command")
-        && steps.last().is_some_and(|s| s.reply.is_error && s.tool == name && s.arguments == *arguments)
+        && steps.last().is_some_and(|s| {
+            s.reply.is_error
+                && asscode_mcp::stale_shell_failure(&s.reply.text)
+                && s.tool == name
+                && s.arguments == *arguments
+        })
 }
 
 /// Run the loop. `complete` sends one prompt with the schema and returns the model's JSON reply; `call` runs one
@@ -452,6 +462,7 @@ pub fn run(
     for _ in 0..MAX_ROUNDS {
         let text = prompt(&rules, &catalog, task, &steps, &required)?;
         let reply = complete(&text, &schema)?;
+        let corrected = !pending.is_empty();
         updates::acknowledge(&pending);
         pending.clear();
         match parse_round(&reply, job) {
@@ -463,15 +474,30 @@ pub fn run(
                 return Ok(answer);
             }
             Ok(Action::Tool { name, arguments, thought }) => {
+                if !corrected
+                    && steps.len() >= 4
+                    && steps[steps.len() - 4..].iter().all(|s| {
+                        s.tool == "bash"
+                            && !s.reply.is_error
+                            && s.arguments["command"]
+                                .as_str()
+                                .is_some_and(|c| c.ends_with("--help") || c.ends_with("--version"))
+                    })
+                    && steps.iter().rev().take(4).filter(|s| s.tool == name && s.arguments == arguments).count() >= 2
+                {
+                    return Err(Stop::Failed(anyhow!(
+                        "Repeated version/help checks without progress. Inspect the recorded output."
+                    )));
+                }
                 // The same call three times in a row is a loop, not progress.
                 let repeats =
                     steps.iter().rev().take(2).filter(|step| step.tool == name && step.arguments == arguments).count();
-                if repeats == 2 {
+                if repeats == 2 && !corrected {
                     return Err(Stop::Failed(anyhow!(
                         "stopped: the local model made the same {name} call three times in a row"
                     )));
                 }
-                let reply = if repeats_failed_shell(&steps, &name, &arguments) {
+                let reply = if !corrected && repeats_failed_shell(&steps, &name, &arguments) {
                     stream.push("\n[skipped duplicate failed shell request]\n")?;
                     Reply {
                         text: "Duplicate skipped. Inspect the last error, installed version and help before changing the command.".into(),

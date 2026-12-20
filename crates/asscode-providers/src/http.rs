@@ -52,12 +52,18 @@ fn request_bytes(url: &str, method: &str, path: &str, body: &[u8]) -> Result<Buf
 /// Reads the status line and headers; returns whether the body is chunked and its length if given.
 fn response_head(reader: &mut impl BufRead) -> Result<(bool, Option<usize>)> {
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    ensure!(
+        reader.take(16385).read_line(&mut line)? > 0 && line.ends_with('\n'),
+        "Incomplete or oversized HTTP header"
+    );
     let status: u16 = line.split_whitespace().nth(1).and_then(|code| code.parse().ok()).context("bad HTTP response")?;
     let (mut chunked, mut length) = (false, None);
     loop {
         line.clear();
-        reader.read_line(&mut line)?;
+        ensure!(
+            reader.take(16385).read_line(&mut line)? > 0 && line.ends_with('\n'),
+            "Incomplete or oversized HTTP header"
+        );
         let header = line.trim_end();
         if header.is_empty() {
             break;
@@ -66,16 +72,16 @@ fn response_head(reader: &mut impl BufRead) -> Result<(bool, Option<usize>)> {
             let value = value.trim();
             match name.trim().to_ascii_lowercase().as_str() {
                 "transfer-encoding" => chunked = value.eq_ignore_ascii_case("chunked"),
-                "content-length" => length = value.parse().ok(),
+                "content-length" => {
+                    ensure!(length.is_none(), "Duplicate HTTP length");
+                    length = Some(value.parse()?);
+                }
                 _ => {}
             }
         }
     }
-    if status != 200 {
-        let mut text = String::new();
-        let _ = reader.take(4096).read_to_string(&mut text);
-        bail!("Ollama answered HTTP {status}: {}", text.trim());
-    }
+    ensure!(status == 200, "Ollama answered HTTP {status}");
+    ensure!(!chunked || length.is_none(), "Ambiguous HTTP framing");
     Ok((chunked, length))
 }
 
@@ -90,7 +96,7 @@ fn body_lines(
         pending.extend_from_slice(bytes);
         while let Some(end) = pending.iter().position(|&byte| byte == b'\n') {
             let text: Vec<u8> = pending.drain(..=end).collect();
-            if !line(String::from_utf8_lossy(&text).trim())? {
+            if !line(std::str::from_utf8(&text)?.trim())? {
                 return Ok(false);
             }
         }
@@ -101,7 +107,7 @@ fn body_lines(
     if chunked {
         loop {
             let mut size = String::new();
-            reader.read_line(&mut size)?;
+            ensure!(reader.take(1025).read_line(&mut size)? > 0 && size.ends_with("\r\n"), "Invalid HTTP chunk size");
             let size =
                 usize::from_str_radix(size.trim().split(';').next().unwrap_or("0"), 16).context("bad chunk size")?;
             if size == 0 {
@@ -130,7 +136,7 @@ fn body_lines(
         }
     }
     if !pending.is_empty() {
-        line(String::from_utf8_lossy(&pending).trim())?;
+        line(std::str::from_utf8(&pending)?.trim())?;
     }
     Ok(())
 }
@@ -171,25 +177,37 @@ fn validate_end(event: &Value) -> Result<()> {
     }
 }
 
+fn counters(event: &Value) -> Value {
+    let mut result = json!({});
+    for name in ["load_duration", "total_duration", "eval_duration", "prompt_eval_count", "eval_count"] {
+        result[name] = json!(event[name].as_u64());
+    }
+    result
+}
+
 pub fn ollama_chat(
     url: &str,
     model: &str,
     prompt: &str,
+    thinking: bool,
     on_text: &mut dyn FnMut(&str) -> Result<()>,
-) -> Result<String> {
-    let body = json!({"model": model, "stream": true,"truncate":false,"shift":false,"options":{"num_ctx":4096,"num_predict":768}, "messages": [{"role": "user", "content": prompt}]});
+) -> Result<(String, Value)> {
+    let mut body = json!({"model": model, "stream": true,"truncate":false,"shift":false,"options":{"num_ctx":4096,"num_predict":768}, "messages": [{"role": "user", "content": prompt}]});
+    if thinking {
+        body["think"] = json!(false);
+    }
     let mut reader = request(url, "POST", "/api/chat", Some(&body))?;
     let (chunked, length) = response_head(&mut reader)?;
     let mut answer = String::new();
     let mut finished = false;
+    let mut usage = Value::Null;
     body_lines(&mut reader, chunked, length, &mut |line| {
         if line.is_empty() {
             return Ok(true);
         }
         let event: Value = serde_json::from_str(line).context("unexpected Ollama stream line")?;
-        if let Some(error) = event["error"].as_str() {
-            bail!("Ollama: {error}");
-        }
+        ensure!(event.get("error").is_none(), "Ollama stream interrupted");
+        ensure!(!finished && event["done"].is_boolean(), "Malformed or duplicate Ollama event");
         if model.ends_with(":local") {
             check_identity(&event, model)?;
         }
@@ -200,12 +218,13 @@ pub fn ollama_chat(
         if event["done"] == true {
             validate_end(&event)?;
             finished = true;
+            usage = counters(&event);
         }
-        Ok(!finished)
+        Ok(true)
     })?;
     ensure!(finished, "Ollama stream ended before done=true");
     ensure!(!answer.trim().is_empty(), "Empty Ollama answer");
-    Ok(answer)
+    Ok((answer, usage))
 }
 
 /// One reply that follows `schema` (JSON text; its key order is the order the model writes the keys in), no
@@ -219,7 +238,7 @@ fn check_identity(event: &Value, model: &str) -> Result<()> {
     );
     Ok(())
 }
-pub fn ollama_generate(url: &str, model: &str, prompt: &str, schema: &str, thinking: bool) -> Result<String> {
+pub fn ollama_generate(url: &str, model: &str, prompt: &str, schema: &str, thinking: bool) -> Result<(String, Value)> {
     let schema: &serde_json::value::RawValue = serde_json::from_str(schema).context("invalid reply schema")?;
     let body = format!(
         r#"{{"model":{},"prompt":{},"stream":false,"format":{},"truncate":false,"shift":false,"options":{{"temperature":0,"num_ctx":4096,"num_predict":768}},"keep_alive":"60s"{}}}"#,
@@ -236,16 +255,14 @@ pub fn ollama_generate(url: &str, model: &str, prompt: &str, schema: &str, think
         Ok(true)
     })?;
     let event: Value = serde_json::from_str(&text).context("unexpected Ollama reply")?;
-    if let Some(error) = event["error"].as_str() {
-        bail!("Ollama: {error}");
-    }
+    ensure!(event.get("error").is_none(), "Ollama generation failed");
     validate_end(&event)?;
     if model.ends_with(":local") {
         check_identity(&event, model)?;
     }
     let text = event["response"].as_str().context("Ollama sent no response")?;
     ensure!(!text.trim().is_empty(), "Empty response");
-    Ok(text.to_owned())
+    Ok((text.to_owned(), counters(&event)))
 }
 
 #[cfg(test)]
@@ -307,7 +324,7 @@ mod tests {
             request
         });
         let mut pieces = Vec::new();
-        let answer = ollama_chat(&url, "tiny", "ping", &mut |text| {
+        let (answer, _) = ollama_chat(&url, "tiny", "ping", false, &mut |text| {
             pieces.push(text.to_owned());
             Ok(())
         })
@@ -349,7 +366,7 @@ mod tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\n{response}").as_bytes()).unwrap();
             });
             let mut partial = String::new();
-            let result = ollama_chat(&url, "tiny", "ping", &mut |text| {
+            let result = ollama_chat(&url, "tiny", "ping", false, &mut |text| {
                 partial.push_str(text);
                 Ok(())
             });
