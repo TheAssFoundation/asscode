@@ -241,3 +241,7 @@ Source run 50686749805 failed shell qualification on Noble. Bubblewrap 0.9 lacks
 ## 2026-12-20 · Local profile account isolation
 
 CI 50687339334 passed. During staged GTK startup a fresh local-only profile still invoked hosted login stubs. Disabled those checks, login actions and GitHub access in that profile. Added a desktop regression. Workspace, Clippy, offline web helper, login sentinel, route preview and private GTK tests passed. Rebuild the pin and check the final packaged profile matrix next.
+
+## 2026-12-20 · 1.0.24-1 packaging
+
+Source dafa2ef passed CI 50687857268. The codeload tree matched git archive and the recipe verified. Local package SHA-256 6cf99955fe5fbb0f44dc0b8a44806c83783efcdf596fcd5355d5ec7c016131c0. Disposable install, 1.0.23-1 upgrade, removal, four startup profiles, private service payload and widget passed. The packaged CLI passed the real public-path repair and undo with installed weights. Next verify packaging CI, release provenance and the public AUR tree. Owner installs separately.
