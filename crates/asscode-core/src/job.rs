@@ -155,7 +155,7 @@ pub fn execute(mut job: Job, dir: &Path, repository: Option<&Path>, reviewer: Op
     if result["status"] == "failed" {
         return Err(Stop::Failed(anyhow::anyhow!("{detail}")));
     }
-    if let Some(provider) = reviewer {
+    if let Some(provider) = reviewer.filter(|_| job.provider != Provider::Ollama) {
         let diff = if repository.is_some() {
             fs::read_to_string(dir.join("branch.diff"))?
         } else {

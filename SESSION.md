@@ -1,5 +1,7 @@
 # Session
 
+**2026-12-20 — Local coding candidate 1.0.24-1.** Added route checks, guard and direct modes, one-send receipts, offline qualification and command verification. Private Ollama 0.40.24 with qwen2.5-coder:7b passed the repair, independent test, review and undo on both paths. Earlier plain-answer contract failure led to a typed job outcome. A guarded run was held while capturing video. Finish the offline matrix, desktop checks and package review before release.
+
 **2026-12-20 — Plasma evidence opening, 1.0.22-1.** The session manager supplied KDE_SESSION_VERSION=6 but the desktop command filter omitted it. This sent xdg-open to kfmclient and a misleading zero exit. Added just the version name. Regression failed before and passed after. Workspace, GTK attachment and draft checks, fmt and Clippy passed. A separate Cargo probe of run_on_desktop reported Plasma 6 and selected KDE with no kfmclient warning. Tab visibility needs owner confirmation. Next verify the source pin and packaged upgrade.
 
 **2026-12-20 — Quit shortcut.** Settings records a GTK accelerator in desktop-layout.json. Default Ctrl+Q uses the normal close request. Private Xvfb and XTest verified exit, reassignment, restart and reset. Removed an invalid CSS class after a GTK critical. Initial test setup lacked /tmp/opencode. Created it and built the CLI, then 25 tests passed. Next check native Wayland. GitHub only.

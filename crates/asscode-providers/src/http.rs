@@ -4,17 +4,28 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
     time::Duration,
 };
 
+pub fn origin(url: &str) -> Result<SocketAddr> {
+    let host = url.strip_prefix("http://").context("Expected a numeric loopback HTTP origin")?;
+    let addr =
+        host.parse::<SocketAddr>().context("Use http://127.0.0.1:11434 or a numeric loopback origin with port")?;
+    ensure!(addr.ip().is_loopback() && addr.port() > 0 && !host.contains('%'), "Local mode requires loopback");
+    Ok(addr)
+}
 fn connect(url: &str) -> Result<(TcpStream, String)> {
-    let rest = url.strip_prefix("http://").context("only http:// addresses are supported")?;
-    let host = rest.split('/').next().unwrap_or(rest);
-    ensure!(!host.is_empty(), "the Ollama address has no host");
-    let target = if host.contains(':') { host.to_owned() } else { format!("{host}:80") };
-    let address = target.to_socket_addrs()?.next().context("cannot resolve the Ollama address")?;
+    let host = url.strip_prefix("http://").context("only HTTP origins supported")?;
+    ensure!(
+        !host.is_empty() && host.bytes().all(|c| c.is_ascii_alphanumeric() || b".[]:-".contains(&c)),
+        "Invalid HTTP origin"
+    );
+    let address =
+        if let Ok(a) = origin(url) { a } else { host.to_socket_addrs()?.next().context("cannot resolve endpoint")? };
     let stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+    ensure!(stream.peer_addr()? == address, "Unexpected peer");
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     stream.set_read_timeout(Some(Duration::from_secs(600)))?;
     Ok((stream, host.to_owned()))
 }
@@ -60,7 +71,7 @@ fn response_head(reader: &mut impl BufRead) -> Result<(bool, Option<usize>)> {
             }
         }
     }
-    if !(200..300).contains(&status) {
+    if status != 200 {
         let mut text = String::new();
         let _ = reader.take(4096).read_to_string(&mut text);
         bail!("Ollama answered HTTP {status}: {}", text.trim());
@@ -86,6 +97,7 @@ fn body_lines(
         Ok(true)
     }
     let mut pending = Vec::new();
+    let mut remaining = 8 * 1024 * 1024usize;
     if chunked {
         loop {
             let mut size = String::new();
@@ -95,20 +107,24 @@ fn body_lines(
             if size == 0 {
                 break;
             }
+            remaining = remaining.checked_sub(size).context("Response too large")?;
             let mut chunk = vec![0; size];
             reader.read_exact(&mut chunk)?;
             let mut crlf = [0; 2];
             reader.read_exact(&mut crlf)?;
+            ensure!(crlf == *b"\r\n", "Invalid chunk");
             if !feed(&chunk, &mut pending, line)? {
                 return Ok(());
             }
         }
     } else {
         let mut all = Vec::new();
-        match length {
-            Some(length) => reader.take(length as u64).read_to_end(&mut all)?,
-            None => reader.take(64 * 1024 * 1024).read_to_end(&mut all)?,
-        };
+        ensure!(length.unwrap_or(0) <= remaining, "Response too large");
+        reader.take(length.unwrap_or(remaining + 1) as u64).read_to_end(&mut all)?;
+        ensure!(
+            all.len() <= remaining && length.is_none_or(|n| n == all.len()),
+            "Incomplete or oversized HTTP response"
+        );
         if !feed(&all, &mut pending, line)? {
             return Ok(());
         }
@@ -119,15 +135,21 @@ fn body_lines(
     Ok(())
 }
 
-pub fn ollama_models(url: &str) -> Result<Vec<String>> {
-    let mut reader = request(url, "GET", "/api/tags", None)?;
+pub fn metadata(url: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+    let mut reader = request(url, if body.is_some() { "POST" } else { "GET" }, path, body)?;
+    reader.get_ref().set_read_timeout(Some(Duration::from_secs(6)))?;
     let (chunked, length) = response_head(&mut reader)?;
     let mut text = String::new();
-    body_lines(&mut reader, chunked, length, &mut |line| {
-        text.push_str(line);
+    body_lines(&mut reader, chunked, length, &mut |s| {
+        text.push_str(s);
         Ok(true)
     })?;
-    let value: Value = serde_json::from_str(&text).context("unexpected /api/tags answer")?;
+    let value: Value = serde_json::from_str(&text)?;
+    ensure!(value.is_object() && value.get("error").is_none(), "Invalid metadata at {path}");
+    Ok(value)
+}
+pub fn ollama_models(url: &str) -> Result<Vec<String>> {
+    let value = metadata(url, "/api/tags", None)?;
     let mut models: Vec<String> = value["models"]
         .as_array()
         .into_iter()
@@ -138,16 +160,28 @@ pub fn ollama_models(url: &str) -> Result<Vec<String>> {
     Ok(models)
 }
 
+/// A clean HTTP close can still leave an incomplete generation.
+fn validate_end(event: &Value) -> Result<()> {
+    ensure!(event["done"] == true, "Ollama reply ended before done=true");
+    match event.get("done_reason") {
+        None => Ok(()),
+        Some(reason) if reason.as_str() == Some("stop") => Ok(()),
+        Some(reason) if reason.as_str() == Some("length") => bail!("Ollama hit its output or context limit"),
+        _ => bail!("Ollama returned an unexpected completion reason"),
+    }
+}
+
 pub fn ollama_chat(
     url: &str,
     model: &str,
     prompt: &str,
     on_text: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<String> {
-    let body = json!({"model": model, "stream": true, "messages": [{"role": "user", "content": prompt}]});
+    let body = json!({"model": model, "stream": true,"truncate":false,"shift":false,"options":{"num_ctx":4096,"num_predict":768}, "messages": [{"role": "user", "content": prompt}]});
     let mut reader = request(url, "POST", "/api/chat", Some(&body))?;
     let (chunked, length) = response_head(&mut reader)?;
     let mut answer = String::new();
+    let mut finished = false;
     body_lines(&mut reader, chunked, length, &mut |line| {
         if line.is_empty() {
             return Ok(true);
@@ -156,25 +190,43 @@ pub fn ollama_chat(
         if let Some(error) = event["error"].as_str() {
             bail!("Ollama: {error}");
         }
+        if model.ends_with(":local") {
+            check_identity(&event, model)?;
+        }
         if let Some(text) = event["message"]["content"].as_str() {
             answer.push_str(text);
             on_text(text)?;
         }
-        Ok(event["done"] != true)
+        if event["done"] == true {
+            validate_end(&event)?;
+            finished = true;
+        }
+        Ok(!finished)
     })?;
+    ensure!(finished, "Ollama stream ended before done=true");
+    ensure!(!answer.trim().is_empty(), "Empty Ollama answer");
     Ok(answer)
 }
 
 /// One reply that follows `schema` (JSON text; its key order is the order the model writes the keys in), no
 /// streaming, for AssCode's own tool loop when no guard is in between.
-pub fn ollama_generate(url: &str, model: &str, prompt: &str, schema: &str) -> Result<String> {
+fn check_identity(event: &Value, model: &str) -> Result<()> {
+    ensure!(event["done"] != true || event["done_reason"] == "stop", "Missing or unexpected local stop reason");
+    let id = event["model"].as_str().context("Missing response model")?;
+    ensure!(
+        (id == model || Some(id) == model.strip_suffix(":local")) && crate::local::on_device(event),
+        "Ollama response identity mismatch"
+    );
+    Ok(())
+}
+pub fn ollama_generate(url: &str, model: &str, prompt: &str, schema: &str, thinking: bool) -> Result<String> {
     let schema: &serde_json::value::RawValue = serde_json::from_str(schema).context("invalid reply schema")?;
     let body = format!(
-        r#"{{"model":{},"prompt":{},"stream":false,"format":{},"options":{{"temperature":0}},"keep_alive":"60s"{}}}"#,
+        r#"{{"model":{},"prompt":{},"stream":false,"format":{},"truncate":false,"shift":false,"options":{{"temperature":0,"num_ctx":4096,"num_predict":768}},"keep_alive":"60s"{}}}"#,
         json!(model),
         json!(prompt),
         schema.get(),
-        if model.starts_with("qwen3") { r#","think":false"# } else { "" }
+        if thinking { r#","think":false"# } else { "" }
     );
     let mut reader = request_bytes(url, "POST", "/api/generate", body.as_bytes())?;
     let (chunked, length) = response_head(&mut reader)?;
@@ -187,7 +239,13 @@ pub fn ollama_generate(url: &str, model: &str, prompt: &str, schema: &str) -> Re
     if let Some(error) = event["error"].as_str() {
         bail!("Ollama: {error}");
     }
-    Ok(event["response"].as_str().context("Ollama sent no response")?.to_owned())
+    validate_end(&event)?;
+    if model.ends_with(":local") {
+        check_identity(&event, model)?;
+    }
+    let text = event["response"].as_str().context("Ollama sent no response")?;
+    ensure!(!text.trim().is_empty(), "Empty response");
+    Ok(text.to_owned())
 }
 
 #[cfg(test)]
@@ -259,6 +317,62 @@ mod tests {
         assert!(request.contains("\"model\":\"tiny\""));
         assert_eq!(answer, "pong");
         assert_eq!(pieces, ["po", "ng"]);
+    }
+
+    #[test]
+    fn rejects_missing_terminal_event_under_each_http_framing() {
+        for mode in ["length", "chunked", "close"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = BufReader::new(&socket);
+                let mut length = None;
+                loop {
+                    let mut header = String::new();
+                    assert!(request.read_line(&mut header).unwrap() > 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = header.strip_prefix("Content-Length: ") {
+                        length = Some(n.trim().parse::<usize>().unwrap())
+                    }
+                }
+                let mut data = vec![0; length.unwrap()];
+                request.read_exact(&mut data).unwrap();
+                let body = "{\"message\":{\"content\":\"part\"},\"done\":false}\n";
+                let response = match mode {
+                    "chunked" => format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len()),
+                    "length" => format!("Content-Length: {}\r\n\r\n{body}", body.len()),
+                    _ => format!("Connection: close\r\n\r\n{body}"),
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\n{response}").as_bytes()).unwrap();
+            });
+            let mut partial = String::new();
+            let result = ollama_chat(&url, "tiny", "ping", &mut |text| {
+                partial.push_str(text);
+                Ok(())
+            });
+            server.join().unwrap();
+            assert_eq!(partial, "part");
+            assert!(result.unwrap_err().to_string().contains("before done=true"));
+        }
+    }
+
+    #[test]
+    fn rejects_cut_off_and_non_generation_results() {
+        for event in [
+            json!({}),
+            json!({"done":false}),
+            json!({"done":"true"}),
+            json!({"done":true,"done_reason":"length"}),
+            json!({"done":true,"done_reason":"load"}),
+            json!({"done":true,"done_reason":"unload"}),
+        ] {
+            assert!(validate_end(&event).is_err());
+        }
+        assert!(validate_end(&json!({"done":true})).is_ok());
+        assert!(validate_end(&json!({"done":true,"done_reason":"stop"})).is_ok());
     }
 
     #[test]

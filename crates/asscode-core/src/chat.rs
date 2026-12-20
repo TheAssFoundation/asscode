@@ -538,6 +538,10 @@ fn work(
         if let Some(file) = inflight.take() {
             fs::remove_file(file)?;
         }
+        let current = load(store, id)?;
+        if current.provider == Provider::Ollama && asscode_providers::local::limited(current.model.as_deref()) {
+            return finish(0);
+        }
         let queued = queued(&chat_dir.join("follow-ups"))?;
         if let Some(file) = queued.into_iter().find(|p| queued_for(p, first, number)) {
             let (text, files) = attachment::load_snapshot(&file)?;

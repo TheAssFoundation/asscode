@@ -9,8 +9,10 @@ import json
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/api/tags":
-            body = json.dumps({"models": [{"name": "ci-fake:1b", "size": 1}]}).encode()
+        routes = {"/api/tags": {"models": [{"name": "ci-fake:1b", "size": 1, "digest":"a"*64}]},
+                  "/api/status": {"cloud":{"disabled": True}}, "/api/version": {"version":"fixture"}}
+        if self.path in routes and self.headers.get('Host')=='127.0.0.1:11434' and not self.headers.get('Origin'):
+            body = json.dumps(routes[self.path]).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

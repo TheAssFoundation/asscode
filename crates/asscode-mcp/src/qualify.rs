@@ -319,6 +319,7 @@ async fn bash_timeout(client: &Client, command: &str, seconds: u64) -> Result<Ca
 fn write_config(fixture: &Fixture, name: &str, tools: &[&str]) -> Result<(PathBuf, PathBuf)> {
     let audit = fixture.root.join(format!("{name}-audit.jsonl"));
     let config = JobConfig {
+        local: false,
         policy: fixture.policy.clone(),
         store: fixture.store.clone(),
         audit: audit.clone(),
@@ -350,17 +351,20 @@ pub fn current_tools(exe: &Path) -> Option<Record> {
 }
 
 pub fn run_with_progress(exe: &Path, progress: Option<Progress<'_>>) -> Result<Record> {
+    run_suite(exe, progress, false)
+}
+pub fn run_suite(exe: &Path, progress: Option<Progress<'_>>, live_web: bool) -> Result<Record> {
     let fixture = fixture()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let mut suite = Suite { cases: BTreeMap::new(), done: 0, progress };
-    runtime.block_on(cases(exe, &fixture, &mut suite))?;
+    runtime.block_on(cases(exe, &fixture, &mut suite, live_web))?;
     let protocol_cases = suite.cases.remove("protocol").unwrap_or_default();
     let protocol = ToolReport {
         passed: !protocol_cases.is_empty() && protocol_cases.iter().all(|case| case.passed),
         cases: protocol_cases,
     };
     // Optional tools whose part is not installed are left out: not offered, and not a failure.
-    let web = crate::web_helper().is_some();
+    let web = live_web && crate::web_helper().is_some();
     let tools = crate::TOOLS
         .iter()
         .filter(|tool| **tool != "lsp" || Path::new("/usr/bin/rust-analyzer").is_file() || crate::clangd_available())
@@ -382,7 +386,7 @@ pub fn run_with_progress(exe: &Path, progress: Option<Progress<'_>>) -> Result<R
     Ok(Record { version: 1, binary, binary_path: exe.display().to_string(), time: now(), protocol, tools, clis })
 }
 
-async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>) -> Result<()> {
+async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: bool) -> Result<()> {
     let ws = &fixture.workspace;
     let (config, audit) = write_config(fixture, "all", &crate::TOOLS)?;
     let client = connect(exe, &config).await.context("the MCP server did not start")?;
@@ -1524,7 +1528,7 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>) -> Result<(
     asscode_store::settings::save(&fixture.store, &settings)?;
 
     // web_search / web_fetch (only when SearXNG is installed; they need the internet for the live cases).
-    if crate::web_helper().is_some() {
+    if live_web && crate::web_helper().is_some() {
         let decline = {
             let store = fixture.store.clone();
             std::thread::spawn(move || {
@@ -2522,6 +2526,7 @@ async fn several_folders(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>) -
     let audit = fixture.root.join("several-audit.jsonl");
     let config = fixture.root.join("several.json");
     let job = JobConfig {
+        local: false,
         policy,
         store: fixture.store.clone(),
         audit,

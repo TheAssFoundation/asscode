@@ -1409,6 +1409,7 @@ mod tests {
         fs::create_dir_all(&attempt).unwrap();
         fs::write(attempt.join("task"), &key).unwrap();
         let job = asscode_mcp::JobConfig {
+            local: false,
             policy: policy.clone(),
             store: backend.store.clone(),
             audit: attempt.join("tools.jsonl"),

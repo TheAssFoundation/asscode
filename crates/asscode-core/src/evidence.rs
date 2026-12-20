@@ -139,6 +139,7 @@ struct Run {
     undo: PathBuf,
     result: Option<Value>,
     stopped: Option<String>,
+    dispatch: Option<String>,
 }
 
 fn read_run(dir: &Path) -> Run {
@@ -153,7 +154,29 @@ fn read_run(dir: &Path) -> Run {
         .and_then(|bytes| serde_json::from_slice::<asscode_mcp::JobConfig>(&bytes).ok())
         .and_then(|job| asscode_policy::profile::Profile::load(&job.policy).ok())
         .map(|(profile, _)| profile.workspace);
+    let dispatch = fs::read(dir.join("local-1.attempt.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .map(|first| {
+            let files = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|s| s.starts_with("local-"))
+                .collect::<Vec<_>>();
+            let count = |suffix: &str| files.iter().filter(|s| s.ends_with(suffix)).count();
+            format!(
+                "Ollama · {} · {} · {} attempts · {} completed · {}",
+                first["model"].as_str().unwrap_or("unknown"),
+                first["mode"].as_str().unwrap_or("unknown"),
+                count(".attempt.json"),
+                count(".complete.json"),
+                if first["route"] == "guard" { "guard launches, internal requests unknown" } else { "HTTP requests" }
+            )
+        });
     Run {
+        dispatch,
         workspace,
         calls,
         changes: asscode_mcp::changes::changes(&undo).unwrap_or_default(),
@@ -226,6 +249,9 @@ fn caveats(runs: &[&Run], tools_on: bool) -> Vec<String> {
         notes.push("Ran without AssCode tools: the model could not read files or run anything, so any facts about files are its own claims.".into());
     }
     for run in runs {
+        if let Some(note) = &run.dispatch {
+            notes.push(note.clone());
+        }
         if let Some(stopped) = &run.stopped {
             notes.push(format!("Stopped: {stopped}"));
         }

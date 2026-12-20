@@ -44,7 +44,8 @@ fn run() -> Result<()> {
   asscode serve STORE [SLOTS] [--fixtures]
   asscode stop STORE
   asscode providers                                # Claude, OpenAI and Ollama: login, models, admission
-  asscode qualify [--tools-only] [--json|--rows]   # conformance suite: MCP tools and provider CLIs
+  asscode local-check MODEL:TAG [--test]   # metadata or one synthetic schema challenge
+  asscode qualify [--tools-only] [--live-web] [--json|--rows]   # conformance suite: MCP tools and provider CLIs
   asscode changes STORE TASK                       # the files a task's model changed, as diffs
   asscode evidence STORE TASK|CHAT                 # a self-contained HTML evidence page for a job or chat
   asscode context STORE                            # what each shared app's folder holds, and what is on
@@ -72,6 +73,14 @@ fn run() -> Result<()> {
         [action, directory] if action == "stop" => {
             supervisor::request_stop(Path::new(directory))?;
             json!({"shutdown_requested": true})
+        }
+        [action, tag, options @ ..] if action == "local-check" => {
+            let test = match options {
+                [] => false,
+                [flag] if flag == "--test" => true,
+                _ => bail!("usage: asscode local-check MODEL:TAG [--test]"),
+            };
+            asscode_providers::local::diagnostic(text(tag)?, test)?
         }
         [action] if action == "providers" => {
             let config = asscode_providers::Config::load()?;
@@ -152,10 +161,15 @@ fn run() -> Result<()> {
         [action, options @ ..] if action == "qualify" => {
             let usage = "usage: asscode qualify [--tools-only | --for claude|openai|ollama] [--json | --rows]";
             let (mut tools_only, mut json_out, mut rows, mut only) = (false, false, false, None);
+            let mut live_web = false;
             let mut options = options.iter();
             while let Some(flag) = options.next() {
                 match flag.to_str().unwrap_or_default() {
                     "--tools-only" => tools_only = true,
+                    "--live-web" => {
+                        live_web = true;
+                        tools_only = true;
+                    }
                     "--json" => json_out = true,
                     "--rows" => rows = true,
                     "--for" => {
@@ -164,7 +178,7 @@ fn run() -> Result<()> {
                     _ => bail!(usage),
                 }
             }
-            return qualify(tools_only, json_out, rows, only);
+            return qualify(tools_only, json_out, rows, only, live_web);
         }
         [action, attempt, step] if action == "_provider" => {
             std::process::exit(supervisor::provider_worker(Path::new(attempt), text(step)?));
@@ -242,12 +256,18 @@ fn run() -> Result<()> {
 /// built-in-tools check, and save the qualification record. Exit 1 if anything required failed.
 /// Rows with progress bars on a terminal; JSON when asked for or when the output goes to a program.
 /// `only`: just what this provider needs. The tools' own checks are skipped when this build has passed them.
-fn qualify(tools_only: bool, json_out: bool, rows: bool, only: Option<asscode_providers::Provider>) -> Result<()> {
+fn qualify(
+    tools_only: bool,
+    json_out: bool,
+    rows: bool,
+    only: Option<asscode_providers::Provider>,
+    live_web: bool,
+) -> Result<()> {
     let terminal = io::stdout().is_terminal();
     let pretty = !json_out && (terminal || rows);
     progress::set_live(terminal);
     let exe = env::current_exe()?;
-    let known = only.and_then(|_| asscode_mcp::qualify::current_tools(&exe));
+    let known = only.filter(|_| !live_web).and_then(|_| asscode_mcp::qualify::current_tools(&exe));
     let mut record = if let Some(record) = known {
         record
     } else if pretty {
@@ -271,7 +291,7 @@ fn qualify(tools_only: bool, json_out: bool, rows: bool, only: Option<asscode_pr
                 &format!("{done} checks · {tool}{failed}"),
             );
         };
-        let record = asscode_mcp::qualify::run_with_progress(&exe, Some(&mut on_check));
+        let record = asscode_mcp::qualify::run_suite(&exe, Some(&mut on_check), live_web);
         let record = match record {
             Ok(record) => record,
             Err(error) => {
@@ -297,10 +317,12 @@ fn qualify(tools_only: bool, json_out: bool, rows: bool, only: Option<asscode_pr
         }
         record
     } else {
-        asscode_mcp::qualify::run(&exe)?
+        asscode_mcp::qualify::run_suite(&exe, None, live_web)?
     };
     let mut summary = json!({"binary": record.binary, "protocol": record.protocol.passed,
         "tools": record.tools.iter().map(|(name, report)| (name.clone(), json!(report.passed))).collect::<serde_json::Map<_, _>>()});
+    summary["web_requested"] = json!(live_web);
+    summary["ollama_model_checked"] = json!(false);
     asscode_mcp::qualify::save(&record)?;
     if !tools_only {
         let config = asscode_providers::Config::load()?;

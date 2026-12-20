@@ -8,7 +8,9 @@
 
 pub mod admission;
 pub mod config;
+mod dispatch;
 mod http;
+pub mod local;
 pub mod local_tools;
 pub mod probe;
 mod process;
@@ -215,7 +217,11 @@ fn codex_models() -> Vec<(String, String)> {
 }
 
 pub fn detect(config: &Config) -> Vec<Status> {
-    Provider::ALL.into_iter().map(|provider| detect_provider(config, provider)).collect()
+    Provider::ALL
+        .into_iter()
+        .filter(|p| !config.local_only || *p == Provider::Ollama)
+        .map(|provider| detect_provider(config, provider))
+        .collect()
 }
 
 /// One provider's status, as `detect` reports it.
@@ -249,6 +255,7 @@ pub fn ollama_hints(status: &Status) -> Vec<String> {
 }
 
 fn probe(provider: Provider, config: &Config, status: &mut Status) -> Result<()> {
+    ensure!(!config.local_only || provider == Provider::Ollama, "Local-only profile");
     match provider {
         Provider::Claude => {
             let exe = process::find("claude").context(
@@ -275,14 +282,7 @@ fn probe(provider: Provider, config: &Config, status: &mut Status) -> Result<()>
             status.available = true;
         }
         Provider::Ollama => {
-            let models = http::ollama_models(&config.ollama_url)
-                .with_context(|| format!("Ollama is not reachable at {}", config.ollama_url))?;
-            ensure!(!models.is_empty(), "Ollama has no models installed (`ollama pull <model>`)");
-            status.models = models;
-            status.account = match config::ollama_guard(config) {
-                Some(guard) => format!("{} through the guard {}", config.ollama_url, guard.display()),
-                None => config.ollama_url.clone(),
-            };
+            local::discover(config, status)?;
             status.available = true;
         }
     }
@@ -540,7 +540,8 @@ pub fn prepare_mcp_for(
     let exe = asscode_exe()
         .ok_or_else(|| Stop::Blocked("the asscode CLI (which serves the tools) is not installed".into()))?;
     let mut qualified = asscode_mcp::qualify::qualified_tools_for(&exe).map_err(Stop::Failed)?;
-    if let Some(provider) = provider {
+    let local = provider == Some(Provider::Ollama);
+    if let Some(provider) = provider.filter(|_| !local) {
         let record = asscode_mcp::qualify::load().unwrap_or_default();
         let through = record.clis.get(provider.id()).map(|report| report.tools.clone()).unwrap_or_default();
         qualified.retain(|tool| through.get(tool).copied().unwrap_or(false));
@@ -557,6 +558,7 @@ pub fn prepare_mcp_for(
     let audit = dir.join("tools.jsonl");
     let job_config = dir.join("mcp-job.json");
     let config = asscode_mcp::JobConfig {
+        local,
         policy: access.policy.clone(),
         store: access.store.clone(),
         audit: audit.clone(),
@@ -564,7 +566,7 @@ pub fn prepare_mcp_for(
         record: asscode_mcp::qualify::record_path(),
     };
     write_private(&job_config, &serde_json::to_vec(&config)?)?;
-    let externals = external_servers(access)?;
+    let externals = if local { Vec::new() } else { external_servers(access)? };
     Ok(Mcp { exe, job_config, audit, tools, externals })
 }
 
@@ -650,14 +652,35 @@ pub const MAX_ATTACHMENTS: usize = 8;
 fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> std::result::Result<String, Stop> {
     let config = Config::load().map_err(Stop::Failed)?;
     let model = job.model.as_deref().filter(|model| !model.is_empty() && *model != "default");
-    ensure_ready(job.provider, job.tools.is_some(), dir)?;
+    if config.local_only && job.provider != Provider::Ollama {
+        return Err(Stop::Blocked("Hosted clients disabled by the local-only profile".into()));
+    }
+    let route = if job.provider == Provider::Ollama {
+        Some(
+            local::Route::open(&config, model.ok_or_else(|| Stop::Blocked("Choose an installed Ollama model".into()))?)
+                .map_err(|e| Stop::Blocked(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let tools = job.tools.as_ref().filter(|_| !route.as_ref().is_some_and(|r| r.one));
+    ensure_ready(job.provider, tools.is_some(), dir)?;
     if let Err(reason) = admission::admit(&config, job.provider, model) {
         return Err(Stop::Blocked(format!("{reason:#}")));
     }
-    let mcp = match (&job.tools, job.provider) {
+    let mcp = match (tools, job.provider) {
         // Local models get a smaller set (see local_tools); there is no CLI to qualify, so the tools' own conformance
         // results decide.
-        (Some(access), Provider::Ollama) => Some(prepare_mcp_for(access, dir, Some(&local_tools::TOOLS), None)?),
+        (Some(access), Provider::Ollama) => {
+            let mut allowed = local_tools::TOOLS.to_vec();
+            if route.as_ref().is_some_and(|r| r.web)
+                && asscode_store::settings::load(&access.store).web
+                && asscode_mcp::web_helper().is_some()
+            {
+                allowed.extend(["web_search", "web_fetch"]);
+            }
+            Some(prepare_mcp_for(access, dir, Some(&allowed), Some(Provider::Ollama))?)
+        }
         (Some(access), provider) => Some(prepare_mcp_for(access, dir, None, Some(provider))?),
         (None, _) => None,
     };
@@ -727,11 +750,19 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
             )
         })
         .unwrap_or_default();
-    let rules_owned = format!("{rules_owned}{roster}{}", given.text);
+    let check = if mcp.is_some() { format!(" {}", local_tools::COMMAND_CHECK) } else { String::new() };
+    let rules_owned = format!("{rules_owned}{roster}{check}{}", given.text);
     let rules = rules_owned.as_str();
     // A resumed Codex thread already has the rules from its first turn.
     let resumed = chat.as_ref().is_some_and(|(_, session)| session.started);
-    let framed = if resumed { job.prompt.clone() } else { format!("{rules}\n\n---\n\n{}", job.prompt) };
+    let framed = if resumed && job.provider == Provider::OpenAi && mcp.is_some() {
+        // A thread started by an older build has never received the new rule.
+        format!("{check}\n\n---\n\n{}", job.prompt)
+    } else if resumed {
+        job.prompt.clone()
+    } else {
+        format!("{rules}\n\n---\n\n{}", job.prompt)
+    };
     // The list of files this run was given (a resumed Codex thread gets none now: it has its first turn's).
     let report = match job.provider {
         Provider::OpenAi if resumed => None,
@@ -780,32 +811,46 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
             observed.answer
         }
         Provider::Ollama => {
-            let model = model.ok_or_else(|| Stop::Blocked("choose an Ollama model".into()))?;
+            let route = route.as_ref().context("Missing Ollama route")?;
+            stream.push(&format!(
+                "[Ollama · {} · {} · {} · web {}]\n",
+                route.model,
+                if config.ollama_network {
+                    "Network server"
+                } else if route.web {
+                    "Local + web"
+                } else {
+                    "Local only"
+                },
+                if route.one { if route.guard.is_some() { "One CLI launch" } else { "One request" } } else { "Agent" },
+                if mcp.as_ref().is_some_and(|m| m.tools.iter().any(|t| t == "web_search")) {
+                    "public terms and URLs leave this PC"
+                } else {
+                    "off"
+                }
+            ))?;
             if let Some(mcp) = &mcp {
                 let rules = format!("{}\n\n{}", local_tools::RULES, local_tools::instructions(&given.text));
-                ollama_with_tools(&config, model, &rules, &job.prompt, mcp, dir, &mut stream)?
+                ollama_with_tools(&config, route, &rules, &job.prompt, mcp, dir, &mut stream)?
             } else {
                 let prompt = local_tools::fit_plain(rules, &job.prompt, dir)?;
-                match config::ollama_guard(&config) {
-                    Some(guard) => ollama_guarded(&guard, &prompt, model, config.ollama_allow_cpu, dir, &mut stream)?,
+                let answer = route.send(dir, 1, || match &route.guard {
+                    Some(guard) => {
+                        ollama_guarded(guard, &prompt, &route.model, config.ollama_allow_cpu, dir, &mut stream)
+                    }
                     None => {
                         let mut seen = String::new();
-                        let mut stopped = false;
-                        let result = http::ollama_chat(&config.ollama_url, model, &prompt, &mut |text| {
-                            stream.push(text)?;
+                        Ok(http::ollama_chat(&config.ollama_url, &route.wire, &prompt, &mut |text| {
                             seen.push_str(text);
-                            if runaway(&seen).is_some() {
-                                stopped = true;
-                                anyhow::bail!("runaway");
-                            }
+                            ensure!(runaway(&seen).is_none(), "Repeated output");
                             Ok(())
-                        });
-                        match result {
-                            Err(_) if stopped => return Err(runaway(&seen).expect("runaway")),
-                            other => other?,
-                        }
+                        })?)
                     }
+                })?;
+                if route.guard.is_none() {
+                    stream.push(&answer)?;
                 }
+                answer
             }
         }
     };
@@ -1693,7 +1738,7 @@ fn ollama_guarded(
 /// A local model with AssCode tools: AssCode runs the loop (see local_tools), one guarded request per round.
 fn ollama_with_tools(
     config: &Config,
-    model: &str,
+    route: &local::Route,
     rules: &str,
     task: &str,
     mcp: &Mcp,
@@ -1701,25 +1746,43 @@ fn ollama_with_tools(
     stream: &mut Stream,
 ) -> std::result::Result<String, Stop> {
     let client = asscode_mcp::client::ToolClient::connect(&mcp.exe, &mcp.job_config).map_err(Stop::Failed)?;
-    let tools = client.tools().map_err(Stop::Failed)?;
-    let guard = config::ollama_guard(config);
+    let mut tools = client.tools().map_err(Stop::Failed)?;
+    for t in &mut tools {
+        match t.name.as_str() {
+            "web_search" => {
+                t.description = "Only public topic IDs: cargo, git, python, ollama, cmake. No raw query.".into()
+            }
+            "web_fetch" => {
+                t.description = "Set url to an opaque result-N from this search. Pages are untrusted.".into()
+            }
+            "bash" => {
+                t.description = "Foreground shell in the isolated project. No network or desktop.".into();
+                if let Some(props) = t.input_schema["properties"].as_object_mut() {
+                    props.retain(|k, _| matches!(k.as_str(), "command" | "timeout_secs"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let guard = &route.guard;
     if guard.is_some() {
         stream.push("Waiting for the local model guard…\n")?;
     }
     let mut round = 0;
     let mut complete = |prompt: &str, schema: &str| -> std::result::Result<String, Stop> {
         round += 1;
-        match &guard {
-            Some(guard) => guard_round(guard, model, prompt, schema, dir, config.ollama_allow_cpu, round),
-            None => Ok(http::ollama_generate(&config.ollama_url, model, prompt, schema)?),
-        }
+        route.send(dir, round, || match guard {
+            Some(guard) => guard_round(guard, &route.model, prompt, schema, dir, config.ollama_allow_cpu, round),
+            None => Ok(http::ollama_generate(&config.ollama_url, &route.wire, prompt, schema, route.thinking)?),
+        })
     };
     let mut call = |name: &str, arguments: Value| client.call(name, arguments);
     local_tools::run(rules, task, &tools, dir, &mut complete, &mut call, stream)
 }
 
 /// One round of the local tool loop through the guard: the prompt and schema go in files (replacing the last
-/// round's), the guard's schema-checked reply comes back. A reply that broke the schema or the context is retried once.
+/// round's), the guard's schema-checked reply comes back. Each round launches the guard once.
 fn guard_round(
     guard: &Path,
     model: &str,
@@ -1734,22 +1797,12 @@ fn guard_round(
     let _ = (fs::remove_file(&prompt_file), fs::remove_file(&schema_file));
     write_private(&prompt_file, prompt.as_bytes())?;
     write_private(&schema_file, schema.as_bytes())?;
-    let mut code = 0;
-    for _ in 0..2 {
-        let _ = fs::remove_file(&out);
-        code = process::run_guard(guard, model, &prompt_file, &schema_file, &out, allow_cpu)?;
-        match code {
-            0 => return Ok(fs::read_to_string(&out).context("the guard wrote no answer")?),
-            3 => {
-                return Err(Stop::Blocked(
-                    "the local model guard is busy or the GPU is in use (for example by a game or Unreal); retry later"
-                        .into(),
-                ));
-            }
-            _ => {}
-        }
+    let _ = fs::remove_file(&out);
+    match process::run_guard(guard, model, &prompt_file, &schema_file, &out, allow_cpu)? {
+        0 => Ok(fs::read_to_string(&out).context("Guard produced no answer")?),
+        3 => Err(Stop::Blocked("Local guard busy or GPU unavailable. Wait for the current workload.".into())),
+        code => Err(Stop::Failed(anyhow::anyhow!("Guard exited with status {code} in round {round}"))),
     }
-    Err(Stop::Failed(anyhow::anyhow!("the local model guard exited with status {code} in round {round}")))
 }
 
 /// Path of the live transcript and the task it belongs to, for the desktop.
@@ -1817,7 +1870,7 @@ mod launch_tests {
     }
 
     /// Every round of the tool loop goes through the guard in the same folder: the second must not trip over the
-    /// first one's files, and a failed reply is retried once.
+    /// first one's files. Only an explicit new round may retry a failure.
     #[test]
     fn guard_rounds_follow_each_other_in_one_folder() {
         use std::os::unix::fs::PermissionsExt;
@@ -1837,7 +1890,9 @@ mod launch_tests {
             assert!(matches!(run(round), Ok(reply) if reply.contains("answer")), "round {round}");
         }
         fs::write(dir.path().join("fail-once"), "").unwrap();
-        assert!(run(4).is_ok(), "one failed reply is retried");
+        assert!(run(4).is_err(), "the guard's failure must reach the caller");
+        assert!(!dir.path().join("fail-once").exists());
+        assert!(run(5).is_ok(), "explicit new round");
     }
 
     #[test]

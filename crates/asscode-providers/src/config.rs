@@ -8,7 +8,7 @@
 //! admission = "auto"
 //! min_remaining_percent = 5
 //! ollama_url = "http://127.0.0.1:11434"
-//! # "auto": use the operator's local-model guard when it is installed; "off": talk to Ollama directly
+//! # An installed operator guard always applies. Legacy "off" cannot override it.
 //! ollama_guard = "auto"
 //! # Through the guard: run on the CPU (slow) instead of refusing while the GPU is busy (a game, Unreal, Blender)
 //! ollama_allow_cpu = false
@@ -22,6 +22,9 @@ use std::{env, fs, io::ErrorKind, path::PathBuf};
 pub struct Config {
     pub admission: String,
     pub min_remaining_percent: f64,
+    pub local_policy_version: u8,
+    pub local_only: bool,
+    pub ollama_network: bool,
     pub ollama_url: String,
     pub ollama_guard: String,
     pub ollama_allow_cpu: bool,
@@ -32,6 +35,9 @@ impl Default for Config {
         Self {
             admission: "auto".into(),
             min_remaining_percent: 5.0,
+            local_policy_version: 1,
+            local_only: false,
+            ollama_network: false,
             ollama_url: "http://127.0.0.1:11434".into(),
             ollama_guard: "auto".into(),
             ollama_allow_cpu: false,
@@ -66,16 +72,15 @@ impl Config {
         );
         ensure!(matches!(config.ollama_guard.as_str(), "auto" | "off"), "ollama_guard must be \"auto\" or \"off\"");
         ensure!((0.0..=100.0).contains(&config.min_remaining_percent), "min_remaining_percent must be 0-100");
+        ensure!(!(config.local_only && config.ollama_network), "Local-only profile cannot use a network server");
+        ensure!(config.local_policy_version == 1, "Unsupported local policy version");
         ensure!(config.ollama_url.starts_with("http://"), "ollama_url must be an http:// address");
         Ok(config)
     }
 }
 
-/// The operator's local-model guard (one resident model, GPU admission), when installed and not switched off.
-pub fn ollama_guard(config: &Config) -> Option<PathBuf> {
-    if config.ollama_guard == "off" {
-        return None;
-    }
+/// The operator's local-model guard (one resident model, GPU admission), when installed.
+pub fn ollama_guard(_config: &Config) -> Option<PathBuf> {
     let guard = home()?.join(".config/agent-rules/bin/intern");
     guard.is_file().then_some(guard)
 }

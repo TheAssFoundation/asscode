@@ -1690,3 +1690,34 @@ fn evidence_chooser() {
     }
     win.close();
 }
+
+#[test]
+#[ignore = "requires a private display and a fixture Ollama daemon"]
+fn local_route_preview() {
+    let Some(proof) = std::env::var_os("ASSCODE_LOCAL_PROOF").map(std::path::PathBuf::from) else { return };
+    assert!(asscode_providers::Config::load().unwrap().local_only);
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.LocalTest"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    open(&app, tmp.path().join("store"), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    widget::<gtk::ToggleButton>(&root, "nav-8").set_active(true);
+    widget::<gtk::Button>(&root, "new-chat").emit_clicked();
+    let provider = widget::<gtk::DropDown>(&root, "chat-provider");
+    wait_for(|| provider.model().is_some_and(|m| m.n_items() == 2));
+    provider.set_selected(1);
+    let model = widget::<gtk::DropDown>(&root, "chat-model");
+    let note = widget::<gtk::Label>(&root, "chat-route");
+    assert_eq!(model.model().unwrap().n_items(), 3);
+    for (i, expected) in ["multiple requests", "leave this PC", "one local request"].iter().enumerate() {
+        model.set_selected(i as u32);
+        wait_for(|| note.is_mapped() && note.text().contains(*expected));
+        let start = Instant::now();
+        wait_for(|| start.elapsed().as_millis() > 1250);
+        capture_view(&win, &win.child().unwrap(), &proof.join(format!("route-{i}.png"))).unwrap();
+    }
+    assert!(!widget::<gtk::CheckButton>(&root, "chat-tools").is_sensitive());
+    win.close();
+}

@@ -545,7 +545,14 @@ pub fn build(
     }
     use_tools.set_valign(gtk::Align::End);
     setup.append(&use_tools);
-    inner.append(&setup);
+    let route_note = label("", "muted");
+    route_note.set_widget_name("chat-route");
+    route_note.set_wrap(true);
+    route_note.set_visible(false);
+    let selection = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    selection.append(&setup);
+    selection.append(&route_note);
+    inner.append(&selection);
     let about = label("", "muted");
     about.set_widget_name("chat-about");
     inner.append(&about);
@@ -663,6 +670,23 @@ pub fn build(
             }));
         }
     };
+    {
+        let providers = providers.clone();
+        let provider = provider_pick.clone();
+        let tools = use_tools.clone();
+        let policy = policy.clone();
+        model_pick.connect_selected_notify(move |pick| {
+            let list=providers.borrow();
+            let choice=provider.selected().checked_sub(1).and_then(|n|list.get(n as usize)).filter(|s|s.provider=="ollama").and_then(|s|s.models.get(pick.selected() as usize));
+            route_note.set_visible(choice.is_some());
+            if let Some(choice)=choice {
+                let limited=asscode_providers::local::limited(Some(choice));
+                tools.set_sensitive(!limited && policy().is_some());
+                if limited {tools.set_active(false)}
+                route_note.set_text(if choice.starts_with("web|") {"Local inference. Public searches and fetched URLs leave this PC only when web is enabled and qualified."} else if choice.starts_with("network|") {"Network server. Privacy and cost depend on the configured endpoint."} else if choice.starts_with("launch|") {"Answer only. One guard launch per turn. Internal request count unknown."} else if limited {"Answer only. At most one local request per turn. No tools, retries or automatic review."} else {"Local agent · multiple requests allowed · web and network shell off"});
+            }
+        });
+    }
     let refresh_providers: Rc<dyn Fn()> = {
         let providers = Rc::clone(&providers);
         let away = Rc::clone(&away);
@@ -707,7 +731,7 @@ pub fn build(
         let past = past.clone();
         let open_chat = open_chat.clone();
         let rebuild = Rc::clone(&rebuild);
-        let setup = setup.clone();
+        let selection = selection.clone();
         let about = about.clone();
         let show_models = show_models.clone();
         Rc::new(move || {
@@ -806,11 +830,11 @@ pub fn build(
                 Some(Tab::Chat(id)) => chat::load(&store, id).ok(),
                 _ => None,
             };
-            setup.set_visible(matches!(active, Some(Tab::Draft)));
+            selection.set_visible(matches!(active, Some(Tab::Draft)));
             about.set_text(&match (&active, &started) {
                 (None, _) => "No chat open. Press + New chat, or pick an earlier one from Open chat….".to_owned(),
                 (Some(Tab::Draft), _) => "Pick who to talk to, then write your first message. The provider and tools stay fixed for this chat; \
-                    the model remembers the whole conversation."
+                    older messages may be shortened to fit."
                     .to_owned(),
                 (Some(Tab::Chat(_)), Some(chat)) => {
                     let model = chat.model.as_deref().unwrap_or("default model");

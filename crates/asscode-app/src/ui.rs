@@ -2182,7 +2182,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
                     .map(|status| status.label.clone())
                     .collect();
                 provider_summary.set_text(&if ready.is_empty() {
-                    "No model provider found. Install and sign in to claude, codex or Ollama (see the README), then Refresh.".into()
+                    format!("No provider ready. {}", missing.borrow().join(" · "))
                 } else {
                     format!("Providers: {}", ready.join(", "))
                 });

@@ -212,6 +212,11 @@ impl Backend {
             .into_iter()
             .filter(|provider| usable(provider.id()).is_some())
             .collect();
+        if plans.is_empty()
+            && let Some(model) = usable("ollama").and_then(|s| s.models.iter().find(|m| !m.contains('|')))
+        {
+            return Ok(Pick { provider: Provider::Ollama, model: model.clone(), left: None });
+        }
         let (provider, left) = admission::most_left(&plans)?;
         let models = &usable(provider.id()).context("the plan is gone")?.models;
         let model = models.iter().find(|model| *model == "default").or_else(|| models.first());

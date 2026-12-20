@@ -39,6 +39,8 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo build --locked --workspace
           cargo test --locked --workspace
+          python3 -B tests/local_dispatch.py
+          python3 -B tests/web_helper.py
           # The desktop test needs one working provider in the list (it never runs one): a loopback fake Ollama.
           # A real notification needs a desktop session's notification service, which the runner has not.
           python3 tests/fake_ollama.py &

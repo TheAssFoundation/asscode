@@ -61,6 +61,7 @@ pub fn ensure_meter() {
 }
 
 pub fn admit(config: &Config, provider: Provider, model: Option<&str>) -> Result<()> {
+    ensure!(!config.local_only || provider == Provider::Ollama, "Hosted clients disabled by the local-only profile");
     if provider == Provider::Ollama || config.admission == "none" {
         return Ok(());
     }
@@ -86,6 +87,7 @@ pub fn admit_quietly(provider: Provider) -> Result<()> {
 /// `admit_quietly` for one model, which can have a limit of its own.
 pub fn may_run(provider: Provider, model: Option<&str>) -> Result<()> {
     let config = Config::load()?;
+    ensure!(!config.local_only || provider == Provider::Ollama, "Hosted clients disabled by the local-only profile");
     if provider == Provider::Ollama || config.admission == "none" {
         return Ok(());
     }
@@ -222,6 +224,9 @@ fn until(resets: Option<f64>, now: f64) -> String {
 
 /// The plan-limit bars for every provider the Usage Meter reports, for AssCode's own window.
 pub fn meters() -> Vec<Meter> {
+    if Config::load().is_ok_and(|c| c.local_only) {
+        return vec![];
+    }
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
     match read_state() {
         Some(state) => meters_from(&state, now),
@@ -287,7 +292,7 @@ fn meters_name_each_window_and_explain_missing_limits() {
 /// Display only validated numeric readings. Do not forward arbitrary meter text to the model.
 pub fn usage(provider: Provider, model: Option<&str>) -> String {
     if provider == Provider::Ollama {
-        return "Local model · no cloud allowance".into();
+        return "Ollama · routing checked at dispatch · no hosted meter reading".into();
     }
     let Some(state) =
         meter_state().and_then(|p| fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok())

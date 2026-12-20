@@ -84,7 +84,7 @@ fn run() -> Result<()> {
         None => glib::user_data_dir().join("asscode"),
     };
     let flags = if testing { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
-    if !testing {
+    if !testing && asscode_providers::Config::load().is_ok_and(|c| !c.local_only) {
         // The sidebar's plan-limit bars need a Usage Meter that queries plan limits.
         std::thread::spawn(asscode_providers::admission::ensure_meter);
     }
