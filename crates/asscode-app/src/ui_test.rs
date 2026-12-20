@@ -1591,3 +1591,102 @@ fn draft_process_reader() {
     assert_eq!(draft_row(&root).observe_children().n_items(), 2);
     win.close();
 }
+
+#[test]
+#[ignore = "isolated GTK display"]
+fn evidence_chooser() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("ASSCODE_REVIEW_CHILD").is_none() {
+        let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let dir = tmp.path();
+        for (name, body) in [
+            ("codex", "echo 'exec fork'"),
+            ("claude", "echo '--fork-session'"),
+            ("test-worker", "echo \"$4\" >> \"$2/dispatch\""),
+        ] {
+            let file = dir.join(name);
+            fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "ui::tests::evidence_chooser", "--nocapture"])
+                .env("ASSCODE_REVIEW_CHILD", "1")
+                .env("ASSCODE_CHAT_WORKER", dir.join("test-worker"))
+                .env("ASSCODE_DESKTOP_NO_AUTOSTART", "1")
+                .env("PATH", format!("{}:/usr/bin", dir.display()))
+                .env("HOME", dir)
+                .env("XDG_CONFIG_HOME", dir.join("config"))
+                .env("XDG_DATA_HOME", dir.join("data"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let mut chat = chat::create(&store, asscode_providers::Provider::OpenAi, Some("test model".into()), None).unwrap();
+    chat.session.started = true;
+    chat.session.id = Some("fixture".into());
+    chat::save(&store, &chat).unwrap();
+    let id = &chat.id;
+    chat::save_tabs(&store, std::slice::from_ref(id)).unwrap();
+    chat::send(&store, id, "Check the launcher footer").unwrap();
+    let mut file =
+        fs::OpenOptions::new().append(true).open(store.join("chats").join(id).join("messages.jsonl")).unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        b"{\"role\":\"model\",\"turn\":1,\"time\":1,\"text\":\"PASS. Both buttons have equal widths.\"}\n",
+    )
+    .unwrap();
+    let page = asscode_core::evidence::chat_page(&store, id).unwrap();
+    let html = fs::read_to_string(page).unwrap();
+    let reference = html.split_once("asscode://evidence/").unwrap().1.split('"').next().unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let input = widget::<gtk::TextView>(&root, "chat-input").buffer();
+    input.set_text("Keep this draft");
+    drop_draft_files(&root, tmp.path());
+    let proof = std::env::var_os("ASSCODE_REVIEW_PROOF").map(std::path::PathBuf::from);
+    if let Some(dir) = &proof {
+        let start = Instant::now();
+        wait_for(|| start.elapsed().as_secs() >= 1);
+        capture_view(&win, &win.child().unwrap(), &dir.join("chat.png")).unwrap();
+    }
+    app.lookup_action("review").unwrap().activate(Some(&reference.to_variant()));
+    let find = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.title().as_deref() == Some("Next agent") && w.is_mapped())
+    };
+    wait_for(|| find().is_some());
+    let dialog = find().unwrap();
+    let child = dialog.child().unwrap();
+    assert!(!store.join("dispatch").exists());
+    if let Some(dir) = &proof {
+        let start = Instant::now();
+        wait_for(|| start.elapsed().as_secs() >= 2);
+        capture_view(&dialog, &child, &dir.join("chooser.png")).unwrap();
+    }
+    let same = widget::<gtk::Button>(&child, "review-same");
+    assert!(same.is_sensitive());
+    same.emit_clicked();
+    wait_for(|| store.join("dispatch").exists() && !dialog.is_visible());
+    assert_eq!(fs::read_to_string(store.join("dispatch")).unwrap(), "2\n");
+    assert_eq!(input.text(&input.start_iter(), &input.end_iter(), false), "Keep this draft");
+    assert_eq!(draft_row(&root).observe_children().n_items(), 2);
+    if proof.is_some() {
+        let start = Instant::now();
+        wait_for(|| start.elapsed().as_secs() >= 1);
+    }
+    win.close();
+}

@@ -629,6 +629,14 @@ pub fn chat_page(store: &Path, id: &str) -> Result<PathBuf> {
             "model" => "Model",
             _ => "AssCode",
         };
+        let who = if message.role == "model"
+            && let Some(n) = message.turn
+        {
+            let (p, r, t) = chat::review::speaker(store, &chat, n);
+            format!("<span tabindex=\"0\" title=\"{}\">◈ {p:?} · Agent {}</span>", escape(&t), r + 1)
+        } else {
+            who.to_string()
+        };
         let _ = write!(
             body,
             "<h3>{who} <span class=\"muted\">{}</span></h3>{}",
@@ -649,14 +657,24 @@ pub fn chat_page(store: &Path, id: &str) -> Result<PathBuf> {
     }
     body.push_str("</section>");
     body.push_str(&changes_html(&runs));
-    write_page(
+    let report = chat::review::snapshot(store, &chat).ok();
+    let mut heading = header(&chat.title, "AssCode chat evidence");
+    if let Some(r) = &report {
+        let _ =
+            write!(heading, "<p>Turn {} · <a href=\"asscode://evidence/{}\">Next agent</a></p>", r.turn, r.reference);
+    }
+    let page = write_page(
         store,
         &format!("chat-{id}"),
-        &header(&chat.title, "AssCode chat evidence"),
+        &heading,
         &body,
         &runs,
         messages.iter().rev().find(|m| m.role == "model").map_or("", |m| m.text.as_str()),
-    )
+    )?;
+    if let Some(r) = report {
+        chat::review::seal(store, r, &page)?;
+    }
+    Ok(page)
 }
 
 #[cfg(test)]

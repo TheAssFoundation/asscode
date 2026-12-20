@@ -14,12 +14,14 @@ asscode/
 │   │   ├── src/backend/automatic.rs # The high, normal and low priority folders, and Automatic self assign
 │   │   ├── src/chat_ui/markdown.rs # Native selectable agent Markdown and code spans
 │   │   ├── src/chat_ui/attachments.rs # GTK picker, drops, preview and removal for each chat
+│   │   ├── src/chat_ui/reviewer.rs # Native Evidence review chooser
 │   │   ├── src/layout.rs       # Sidebar visibility and missing icon fallbacks
 │   │   └── src/ui_test.rs      # GTK interaction and window checks
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
 │   ├── asscode-core/          # Lifecycle, scheduling, worker supervision, chats (chat.rs), evidence pages (evidence.rs)
 │   │   ├── src/chat/attachment.rs # Validate and snapshot owner-selected text and images
+│   │   ├── src/chat/review.rs # Private evidence references, branch records and review dispatch
 │   │   ├── src/resume.rs      # Build retry context from earlier attempts, plan, decisions and corrections
 │   │   ├── src/supervisor.rs  # Worker lifecycle, activity sampling, idle pause and hard deadlines
 │   │   ├── src/queue.rs       # Durable states, receipts, owner feedback, resume and revision requeue
@@ -59,6 +61,7 @@ asscode/
 │   ├── release-notes/v1.0.15-1.md # Clipboard support for chat
 │   ├── release-notes/v1.0.16-1.md # Busy chat delivery and automatic follow-ups
 │   ├── release-notes/v1.0.17-1.md # Inline visual evidence and Markdown chat
+│   ├── release-notes/v1.0.21-1.md # Evidence reviews and optional providers
 │   └── release-notes/v1.0.20-1.md # Multi-file chat and Copy cursor
 ├── usage-meter/               # Plasma widget and plan, system and GPU helper
 │   ├── tests/test_read_limits.py # Status-line fallback checks

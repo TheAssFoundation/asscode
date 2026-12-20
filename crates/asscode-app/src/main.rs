@@ -28,9 +28,17 @@ fn main() {
 
 fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
+    let mut uri = None;
     let mut store = None;
     let mut preview = None;
     while let Some(argument) = args.next() {
+        if let Some(value) = argument.to_str()
+            && let Some(r) = value.strip_prefix("asscode://evidence/")
+        {
+            ensure!(r.len() == 64 && r.bytes().all(|b| b.is_ascii_hexdigit()) && uri.is_none(), "Invalid report link");
+            uri = Some(value.to_owned());
+            continue;
+        }
         if argument == "_provider" {
             let attempt = PathBuf::from(args.next().context("expected an attempt directory")?);
             let step = args.next().context("expected a provider step")?;
@@ -80,7 +88,7 @@ fn run() -> Result<()> {
         // The sidebar's plan-limit bars need a Usage Meter that queries plan limits.
         std::thread::spawn(asscode_providers::admission::ensure_meter);
     }
-    let application = gtk::Application::new(Some(APP_ID), flags);
+    let application = gtk::Application::new(Some(APP_ID), flags | gio::ApplicationFlags::HANDLES_OPEN);
     let startup_error = Rc::new(RefCell::new(None));
     let error_slot = Rc::clone(&startup_error);
     application.connect_activate(move |app| {
@@ -93,7 +101,20 @@ fn run() -> Result<()> {
             app.quit();
         }
     });
-    let result = application.run_with_args(&["asscode-desktop"]);
+    application.connect_open(|app, files, _| {
+        app.activate();
+        if let [file] = files
+            && let Some(reference) = file.uri().strip_prefix("asscode://evidence/")
+            && let Some(action) = app.lookup_action("review")
+        {
+            action.activate(Some(&reference.to_variant()));
+        }
+    });
+    let mut argv = vec!["asscode-desktop"];
+    if let Some(uri) = uri.as_deref() {
+        argv.push(uri);
+    }
+    let result = application.run_with_args(&argv);
     if let Some(error) = startup_error.borrow_mut().take() {
         return Err(error);
     }

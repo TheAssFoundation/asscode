@@ -4,6 +4,7 @@
 //! Layout: `STORE/chats/<id>/chat.json`, `messages.jsonl`, `workdir/` (the CLI's working folder, where it files the
 //! session), `turns/<n>/` (prompt, stream, tool log, checkpoints) and `running` (the turn worker's pid while busy).
 pub mod attachment;
+pub mod review;
 use anyhow::{Context, Result, bail, ensure};
 use asscode_mcp::updates;
 use asscode_providers::{Job, Provider, Session, Stop, ToolAccess};
@@ -19,6 +20,10 @@ use std::{
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Chat {
+    #[serde(default)]
+    pub agents: Vec<review::Agent>,
+    #[serde(default)]
+    pub active: u32,
     pub id: String,
     pub title: String,
     pub provider: Provider,
@@ -73,6 +78,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn create(store: &Path, provider: Provider, model: Option<String>, policy: Option<PathBuf>) -> Result<Chat> {
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let chat = Chat {
+        agents: Vec::new(),
+        active: 0,
         id: format!("chat-{time}"),
         title: "New chat".into(),
         provider,
@@ -266,6 +273,7 @@ pub fn send(store: &Path, id: &str, text: &str) -> Result<u32> {
 }
 
 pub fn send_files(store: &Path, id: &str, text: &str, files: &[Attachment]) -> Result<u32> {
+    let _guard = inbox_lock(&dir(store, id)?)?;
     ensure!(running(store, id).is_none(), "the model is still answering the last message");
     prepare_turn(store, id, text, files, false)
 }
@@ -479,6 +487,7 @@ fn work(
         let turn = chat_dir.join("turns").join(number.to_string());
         let outcome = (|| -> Result<std::result::Result<String, Stop>> {
             let mut chat = load(store, id)?;
+            review::begin(store, &mut chat, &turn, number)?;
             let (prompt, pending) = turn_prompt(store, &chat, number, &turn)?;
             let tools = chat.policy.clone().map(|policy| ToolAccess { policy, store: store.to_path_buf() });
             let job = Job { provider: chat.provider, model: chat.model.clone(), prompt, tools };
@@ -486,7 +495,17 @@ fn work(
             let result = run(&job, &turn, &chat_dir.join("workdir"), &mut session);
             if result.is_ok() {
                 updates::acknowledge(&pending);
+                if turn.join("review.json").exists() && (!chat.session.started || chat.session.fork) {
+                    ensure!(
+                        session.started
+                            && session.id.is_some()
+                            && !chat.agents.iter().any(|a| a.session.id == session.id),
+                        "New agent did not get a unique session"
+                    );
+                }
                 chat.session = session;
+            } else if turn.join("review.json").exists() {
+                return Ok(result);
             }
             chat.updated = now();
             save(store, &chat)?;
@@ -512,6 +531,10 @@ fn work(
         if code != 0 {
             return finish(code);
         }
+        if let Err(error) = crate::evidence::chat_page(store, id) {
+            note(store, id, &format!("Evidence could not be archived: {error}"))?;
+            return finish(4);
+        }
         if let Some(file) = inflight.take() {
             fs::remove_file(file)?;
         }
@@ -524,6 +547,8 @@ fn work(
             inflight = Some(sending);
         } else if !updates::pending(&turn).is_empty() {
             number = prepare_turn(store, id, "Respond to the pending owner corrections below.", &[], true)?;
+        } else if let Some(next) = review::next(store, id, &turn, &message.text)? {
+            number = next;
         } else {
             return finish(0);
         }

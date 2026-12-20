@@ -3,6 +3,7 @@
 //! responsive and Stop can end exactly that turn.
 mod attachments;
 mod markdown;
+mod reviewer;
 use asscode_core::chat;
 use asscode_providers::{Provider, Status};
 use chat::attachment::Attachment;
@@ -103,6 +104,7 @@ impl State {
 enum Block {
     /// A speaker ("You", "Claude", "Claude (answering)").
     Name(String),
+    Speaker(String, String),
     Text(String),
     Literal(String),
     /// A tool call: collapsed by default (an arrow opens it).
@@ -304,7 +306,14 @@ fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
             "model" => model,
             _ => "AssCode",
         };
-        blocks.push(Block::Name(name.to_owned()));
+        if message.role == "model"
+            && let Some(n) = message.turn
+        {
+            let (p, role, tip) = chat::review::speaker(store, chat, n);
+            blocks.push(Block::Speaker(format!("{} · Agent {}", reviewer::title(p), role + 1), tip));
+        } else {
+            blocks.push(Block::Name(name.to_owned()));
+        }
         // A model's answer is shown as the turn happened (text and tool calls in order); the saved answer is the end
         // of that stream. Older turns without a stream show the answer alone.
         let turn =
@@ -337,9 +346,13 @@ fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
             blocks.push(Block::Name("AssCode".to_owned()));
             blocks.push(Block::Text(note));
         }
-        let live = last.and_then(|(number, _)| turn_blocks(store, &chat.id, number, true)).unwrap_or_default();
+        let live =
+            last.as_ref().and_then(|(number, _)| turn_blocks(store, &chat.id, *number, true)).unwrap_or_default();
         if !live.is_empty() {
-            blocks.push(Block::Name(model.to_owned()));
+            if let Some((n, _)) = last {
+                let (p, role, tip) = chat::review::speaker(store, chat, n);
+                blocks.push(Block::Speaker(format!("{} · Agent {}", reviewer::title(p), role + 1), tip));
+            }
             blocks.extend(live);
         }
     }
@@ -351,6 +364,18 @@ fn draw_block(view: &gtk::TextView, block: &Block, first: bool, state: &Rc<RefCe
     let buffer = view.buffer();
     let mut end = buffer.end_iter();
     match block {
+        Block::Speaker(name, tip) => {
+            if !first {
+                buffer.insert(&mut end, "\n");
+            }
+            let anchor = buffer.create_child_anchor(&mut end);
+            let icon = gtk::Button::with_label(name);
+            icon.add_css_class("flat");
+            icon.set_tooltip_text(Some(tip));
+            view.add_child_at_anchor(&icon, &anchor);
+            let mut end = buffer.end_iter();
+            buffer.insert(&mut end, "\n");
+        }
         Block::Name(name) => {
             if !first {
                 buffer.insert(&mut end, "\n");
@@ -565,6 +590,8 @@ pub fn build(
     recover.set_visible(false);
     let changes = gtk::ToggleButton::with_label("Show file changes");
     changes.set_widget_name("chat-changes");
+    let review = gtk::Button::with_label("Next agent");
+    review.set_widget_name("chat-review");
     let evidence = gtk::Button::with_label("Open evidence page");
     evidence.set_widget_name("chat-evidence");
     evidence.set_tooltip_text(Some(
@@ -585,6 +612,7 @@ pub fn build(
         recover.upcast_ref(),
         changes.upcast_ref(),
         evidence.upcast_ref(),
+        review.upcast_ref(),
         videos.upcast_ref(),
         undo.upcast_ref(),
         hint.upcast_ref(),
@@ -971,22 +999,7 @@ pub fn build(
                     return;
                 }
             };
-            // Tests run from the test harness, so they name the desktop binary that serves turns.
-            let exe = std::env::var_os("ASSCODE_CHAT_WORKER").map(PathBuf::from).map_or_else(std::env::current_exe, Ok);
-            let worker = exe.map_err(anyhow::Error::from).and_then(|exe| {
-                Command::new(exe)
-                    .arg("--chat-turn")
-                    .arg(&store)
-                    .arg(&id)
-                    .arg(turn.to_string())
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    // Its own process group, so Stop ends the turn and everything it started, nothing else.
-                    .process_group(0)
-                    .spawn()
-                    .map_err(anyhow::Error::from)
-            });
+            let worker = spawn_worker(&store, &id, turn);
             match worker {
                 Ok(child) => {
                     let mut s = state.borrow_mut();
@@ -1188,6 +1201,7 @@ pub fn build(
         let active_chat = active_chat.clone();
         let notice = notice.clone();
         let state = Rc::clone(&state);
+        let parent = parent.clone();
         undo.connect_clicked(move |_| {
             let Some(id) = active_chat() else { return };
             let count = chat::undoable(&store, &id);
@@ -1258,6 +1272,7 @@ pub fn build(
         let rebuild_tabs = Rc::clone(&rebuild_tabs);
         let input = input.clone();
         let root_weak = root.downgrade();
+        let notice = notice.clone();
         glib::timeout_add_local(Duration::from_millis(350), move || {
             let Some(root) = root_weak.upgrade() else { return glib::ControlFlow::Break };
             let mut finished = false;
@@ -1439,7 +1454,58 @@ pub fn build(
             rebuild_tabs();
         })
     };
+    let action = gio::SimpleAction::new("review", Some(glib::VariantTy::STRING));
+    if let Some(app) = parent.application() {
+        app.add_action(&action);
+    }
+    let (show, shared, feedback, window) = (open.clone(), store.clone(), notice.clone(), parent.downgrade());
+    let page = root.downgrade();
+    action.connect_activate(move |_, value| {
+        let Some(parent) = window.upgrade() else { return };
+        let Some(reference) = value.and_then(|v| v.str()) else { return };
+        match chat::review::resolve(&shared, reference) {
+            Ok((report, chat)) => {
+                if let Some(page) = page.upgrade()
+                    && let Some(stack) = page.parent().and_then(|p| p.downcast::<gtk::Stack>().ok())
+                {
+                    stack.set_visible_child(&page);
+                }
+                show(report.id.clone());
+                reviewer::choose(&parent, &shared, &state, &feedback, report, chat);
+            }
+            Err(e) => feedback.set_text(&format!("Cannot open review: {e:#}")),
+        }
+    });
+    review.connect_clicked(move |_| {
+        let Some(id) = active_chat() else {
+            notice.set_text("Choose a completed chat first");
+            return;
+        };
+        match asscode_core::evidence::chat_page(&store, &id).and_then(|_| chat::review::current(&store, &id)) {
+            Ok(r) => action.activate(Some(&r.to_variant())),
+            Err(e) => notice.set_text(&format!("No completed report: {e:#}")),
+        }
+    });
     ChatPage { root, open, refresh_providers, follow }
+}
+
+fn spawn_worker(store: &Path, id: &str, turn: u32) -> anyhow::Result<Child> {
+    // Tests run from the test harness, so they name the desktop binary that serves turns.
+    let exe = std::env::var_os("ASSCODE_CHAT_WORKER").map(PathBuf::from).map_or_else(std::env::current_exe, Ok);
+    exe.map_err(anyhow::Error::from).and_then(|exe| {
+        Command::new(exe)
+            .arg("--chat-turn")
+            .arg(store)
+            .arg(id)
+            .arg(turn.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            // Its own process group, so Stop ends the turn and everything it started, nothing else.
+            .process_group(0)
+            .spawn()
+            .map_err(anyhow::Error::from)
+    })
 }
 
 #[cfg(test)]

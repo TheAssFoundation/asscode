@@ -571,6 +571,7 @@ pub fn prepare_mcp_for(
 /// What a CLI run showed besides its answer: the checks that keep built-in tools off.
 #[derive(Debug, Default)]
 pub struct Observed {
+    pub usage: Option<Value>,
     pub answer: String,
     /// Claude: the tool list from the session's init event.
     pub init_tools: Option<Vec<String>>,
@@ -590,6 +591,8 @@ pub struct Observed {
 /// picks; Codex: the thread id Codex reports on the first turn).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Session {
+    #[serde(default)]
+    pub fork: bool,
     pub id: Option<String>,
     /// A turn has completed, so the next one resumes.
     pub started: bool,
@@ -748,6 +751,7 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
     }
     let _overlay = Overlay(dir);
     let mut model_used: Option<String> = None;
+    let mut usage = None;
     let answer = match job.provider {
         Provider::Claude => {
             let mut session = session;
@@ -759,19 +763,19 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
             let observed = claude(&job.prompt, rules, model, &workdir, mcp.as_ref(), session.as_deref(), &mut stream)?;
             enforce_builtins_off(&observed, Provider::Claude, mcp.as_ref())?;
             if let Some(session) = session {
-                session.started = true;
+                session.accept(observed.session.as_deref())?;
             }
             model_used = observed.model.clone();
+            usage = observed.usage;
             observed.answer
         }
         Provider::OpenAi => {
             let observed = codex(&framed, model, &workdir, dir, mcp.as_ref(), session.as_deref(), &mut stream)?;
             enforce_builtins_off(&observed, Provider::OpenAi, mcp.as_ref())?;
+            model_used = observed.model.clone();
+            usage = observed.usage;
             if let Some(session) = session {
-                if session.id.is_none() {
-                    session.id = observed.session.clone();
-                }
-                session.started = session.id.is_some();
+                session.accept(observed.session.as_deref())?;
             }
             observed.answer
         }
@@ -809,7 +813,7 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
         return Err(Stop::Failed(anyhow::anyhow!("the provider returned an empty answer")));
     }
     let answer: String = answer.chars().take(MAX_OUTPUT / 4).collect();
-    let result = json!({"answer": answer, "provider": job.provider.id(), "model": model.unwrap_or("default"), "model_used": model_used,
+    let result = json!({"answer": answer, "provider": job.provider.id(), "model": model.unwrap_or("default"), "model_used": model_used,"reported_usage":usage,
                         "pretend_tool_calls": pretend_tool_calls(&answer),
                         "tools": mcp.as_ref().map(|mcp| mcp.tools.clone())});
     write_private(&dir.join("result.json"), &serde_json::to_vec(&result)?)?;
@@ -1081,6 +1085,7 @@ fn instructions_with(global: Option<PathBuf>, tools: Option<&ToolAccess>, source
 }
 
 pub struct Stream {
+    receipt: PathBuf,
     images: Vec<PathBuf>,
     file: File,
     written: usize,
@@ -1090,7 +1095,13 @@ pub struct Stream {
 impl Stream {
     pub fn create(path: &Path) -> Result<Self> {
         let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-        Ok(Self { file, written: 0, progress: None, images: Vec::new() })
+        Ok(Self {
+            receipt: path.with_file_name("invocation.txt"),
+            file,
+            written: 0,
+            progress: None,
+            images: Vec::new(),
+        })
     }
 
     fn watch_progress(&mut self, dir: &Path) -> Result<()> {
@@ -1257,20 +1268,39 @@ pub fn claude(
     }
     tools.clear();
     // A chat keeps its session on disk (in Claude's own session store) so the next turn can resume it.
-    if let Some(Session { id: Some(id), started }) = session {
+    if let Some(Session { id: Some(id), started, fork }) = session {
         args.retain(|arg| arg != "--no-session-persistence");
         args.push(if *started { "--resume".into() } else { "--session-id".into() });
         args.push(id.clone());
+        if *fork {
+            args.push("--fork-session".into());
+        }
     }
     let input = claude_input(&mut args, prompt, &stream.images)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if session.is_some() {
+        fs::write(&stream.receipt, "Launch failed")?;
+    }
     let mut child = process::spawn_streaming(&exe, &args, workdir, &input)?;
+    if let Some(session) = session
+        && let Err(error) = fs::write(&stream.receipt, display_command(&exe, &args, session))
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.into());
+    }
     let reader = BufReader::new(child.stdout.take().context("no claude output")?);
     let mut observed = Observed::default();
     let mut result = None;
     for line in reader.lines() {
         let line = line?;
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+        if let (Some(id), Some(next)) = (&observed.session, event["session_id"].as_str())
+            && id != next
+        {
+            process::stop(&mut child);
+            return Err(Stop::Blocked("Claude changed session identity".into()));
+        }
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => {
                 let listed: Vec<String> = event["tools"]
@@ -1295,6 +1325,12 @@ pub fn claude(
                 }
                 observed.init_tools = Some(listed);
                 observed.session = event["session_id"].as_str().map(String::from);
+                if let Some(session) = session
+                    && let Err(reason) = session.clone().accept(observed.session.as_deref())
+                {
+                    process::stop(&mut child);
+                    return Err(Stop::Blocked(reason.to_string()));
+                }
                 observed.model = event["model"].as_str().map(String::from);
             }
             Some("stream_event") => {
@@ -1360,6 +1396,7 @@ pub fn claude(
                 }
             }
             Some("result") => {
+                observed.usage = reported_usage(&event);
                 if event["is_error"] == true {
                     process::stop(&mut child);
                     let message = event["result"].as_str().unwrap_or("unknown").to_ascii_lowercase();
@@ -1513,7 +1550,17 @@ pub fn codex(
             headers.push((header_env(index, header), read_header(&external.name, file)?));
         }
     }
+    if session.is_some() {
+        fs::write(&stream.receipt, "Launch failed")?;
+    }
     let mut child = process::spawn_streaming_with(&exe, &args, workdir, prompt, &headers)?;
+    if let Some(session) = session
+        && let Err(error) = fs::write(&stream.receipt, display_command(&exe, &args, session))
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.into());
+    }
     let reader = BufReader::new(child.stdout.take().context("no codex output")?);
     let mut observed = Observed::default();
     for line in reader.lines() {
@@ -1521,8 +1568,22 @@ pub fn codex(
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
         let item = &event["item"];
         let kind = item["type"].as_str().unwrap_or("");
+        if event["type"] == "turn.completed" {
+            observed.usage = reported_usage(&event);
+        }
         if event["type"] == "thread.started" {
+            observed.model = event["model"].as_str().map(String::from);
+            if observed.session.is_some() {
+                process::stop(&mut child);
+                return Err(Stop::Blocked("Unexpected second thread identity".into()));
+            }
             observed.session = event["thread_id"].as_str().map(String::from);
+            if let Some(session) = session
+                && let Err(reason) = session.clone().accept(observed.session.as_deref())
+            {
+                process::stop(&mut child);
+                return Err(Stop::Blocked(reason.to_string()));
+            }
         }
         match (event["type"].as_str(), kind) {
             (
@@ -2138,7 +2199,7 @@ fn codex_attachments<'a>(args: &mut Vec<&'a str>, session: Option<&'a Session>, 
     if let Some(session) = session {
         args.retain(|arg| *arg != "--ephemeral");
         if let (true, Some(id)) = (session.started, session.id.as_deref()) {
-            args.extend(["resume", id]);
+            args.extend([if session.fork { "fork" } else { "resume" }, id]);
         }
     }
     // Both exec and exec resume accept repeated --image flags before the stdin marker.
@@ -2168,7 +2229,7 @@ fn ordered_image_batches() -> Result<()> {
             assert!(STANDARD.decode(b["source"]["data"].as_str().unwrap())? == fs::read(&paths[i])?);
         }
         for started in [false, true] {
-            let session = Session { id: Some("test".into()), started };
+            let session = Session { id: Some("test".into()), started, fork: false };
             let mut args = vec!["exec", "--ephemeral"];
             codex_attachments(&mut args, Some(&session), &paths[..n])?;
             let mut expected = vec!["exec"];
@@ -2182,5 +2243,228 @@ fn ordered_image_batches() -> Result<()> {
             assert_eq!(args, expected);
         }
     }
+    Ok(())
+}
+
+impl Session {
+    fn accept(&mut self, observed: Option<&str>) -> Result<()> {
+        let id = observed.context("No session receipt. Check provider history before retrying")?;
+        ensure!(
+            id.len() == 36
+                && id.bytes().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) {
+                    c == b'-'
+                } else {
+                    c.is_ascii_hexdigit()
+                }),
+            "Invalid session receipt"
+        );
+        if self.fork {
+            ensure!(
+                self.started && self.id.is_some() && self.id.as_deref() != Some(id),
+                "Fork did not create a separate conversation"
+            );
+        } else if let Some(expected) = &self.id {
+            ensure!(id == expected, "Provider returned an unexpected conversation. Check history before retrying");
+        }
+        self.id = Some(id.into());
+        self.started = true;
+        self.fork = false;
+        Ok(())
+    }
+}
+
+pub fn review_support(provider: Provider, fork: bool) -> Result<()> {
+    let (name, options, flag): (&str, &[&str], &str) = match provider {
+        Provider::Claude => ("claude", &["--help"], "--fork-session"),
+        Provider::OpenAi => ("codex", &["exec", "fork", "--help"], "exec fork"),
+        _ => bail!("This agent has no supported session branches"),
+    };
+    let exe = process::find(name).with_context(|| format!("{name} is not installed"))?;
+    if fork {
+        ensure!(
+            process::run_captured(&exe, options, Duration::from_secs(5))?.contains(flag),
+            "Native forks unavailable"
+        );
+    }
+    Ok(())
+}
+
+fn display_command(exe: &Path, args: &[&str], session: &Session) -> String {
+    let op = if session.fork {
+        "fork"
+    } else if session.started {
+        "resume"
+    } else {
+        "start"
+    };
+    let name =
+        exe.file_name().and_then(|v| v.to_str()).filter(|v| matches!(*v, "codex" | "claude")).unwrap_or("<executable>");
+    let mut line = format!("{op} · {name}");
+    let mut value = None;
+    for &arg in args {
+        let shown = if let Some(mask) = value.take() {
+            mask
+        } else {
+            match arg {
+                "--append-system-prompt" | "--system-prompt" => {
+                    value = Some("<instructions>");
+                    arg
+                }
+                "--mcp-config" | "-c" | "--config" => {
+                    value = Some("<config>");
+                    arg
+                }
+                "--image" => {
+                    value = Some("<image>");
+                    arg
+                }
+                "--resume" | "--session-id" | "fork" | "resume" => {
+                    value = Some("<session>");
+                    arg
+                }
+                "exec"
+                | "-"
+                | "-p"
+                | "--json"
+                | "--verbose"
+                | "--fork-session"
+                | "--strict-mcp-config"
+                | "--model"
+                | "--tools"
+                | "--strict-config"
+                | "--setting-sources"
+                | "--allowedTools"
+                | "--output-format"
+                | "--input-format"
+                | "--skip-git-repo-check"
+                | "--sandbox"
+                | "--include-partial-messages"
+                | "--disable-slash-commands"
+                | "--disable"
+                | "--enable"
+                | "--profile"
+                | "--permission-mode" => arg,
+                _ => "<value>",
+            }
+        };
+        line.push_str(&format!(" '{shown}'"));
+    }
+    line
+}
+
+#[test]
+fn verified_branches() -> Result<()> {
+    let parent = new_uuid()?;
+    let child = new_uuid()?;
+    let mut session = Session { id: Some(parent.clone()), started: true, fork: true };
+    let mut args = vec!["exec", "--json", "--ephemeral"];
+    codex_attachments(&mut args, Some(&session), &[])?;
+    assert_eq!(args, ["exec", "--json", "fork", &parent, "-"]);
+    assert!(!display_command(Path::new("/private/codex"), &args, &session).contains(&parent));
+    assert!(session.accept(None).is_err() && session.accept(Some(&parent)).is_err());
+    session.accept(Some(&child))?;
+    assert!(!session.fork);
+    assert!(session.accept(Some(&parent)).is_err());
+    session.accept(Some(&child))?;
+    let line = display_command(
+        Path::new("claude"),
+        &["--append-system-prompt", "private", "--image", "/private", "--private"],
+        &session,
+    );
+    assert!(!line.contains("private"));
+    Ok(())
+}
+
+fn reported_usage(event: &Value) -> Option<Value> {
+    let fields = event["usage"].as_object()?;
+    Some(Value::Object(
+        fields
+            .iter()
+            .filter(|(k, v)| {
+                matches!(
+                    k.as_str(),
+                    "input_tokens"
+                        | "output_tokens"
+                        | "cached_input_tokens"
+                        | "cache_read_input_tokens"
+                        | "cache_creation_input_tokens"
+                ) && v.is_u64()
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    ))
+}
+
+#[test]
+fn provider_transcripts() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("ASSCODE_TEST_TRANSCRIPTS").is_none() {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        for name in ["codex", "claude"] {
+            let stub = root.join(name);
+            fs::write(
+                &stub,
+                r#"#!/usr/bin/python3
+import json,sys,pathlib,os
+args=sys.argv[1:]
+claude=sys.argv[0].endswith('claude')
+if args==['auth','status']: print('{"loggedIn":true,"authMethod":"claude.ai"}');sys.exit()
+if args==['login','status']: print('ChatGPT');sys.exit()
+assert 'parent-only' not in sys.stdin.read()
+root=pathlib.Path.home()
+if claude:
+    assert '--no-session-persistence' not in args
+    source=args[args.index('--resume')+1];fork='--fork-session' in args
+else:
+    assert '--ephemeral' not in args and args[-1]=='-'
+    fork='fork' in args;source=args[args.index('fork' if fork else 'resume')+1]
+child='00000000-0000-4000-8000-000000000002' if fork else source
+transcript=(root/source).read_text();assert 'parent-only' in transcript
+if fork: (root/child).write_text(transcript+' private-child')
+if (root/'wrong').exists(): child='00000000-0000-4000-8000-000000000003'
+if claude:
+    print(json.dumps(dict(type='system',subtype='init',session_id=child,tools=[],model='stub')))
+    print(json.dumps(dict(type='result',session_id=child,result=transcript)))
+else:
+    print(json.dumps(dict(type='thread.started',thread_id=child)))
+    print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=transcript))))
+"#,
+            )?;
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o700))?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "provider_transcripts", "--nocapture"])
+                .env_clear()
+                .env("ASSCODE_TEST_TRANSCRIPTS", name)
+                .env("PATH", root)
+                .env("HOME", root)
+                .status()?;
+            ensure!(status.success(), "{name} transcript test failed");
+            fs::remove_file(stub)?;
+            fs::remove_file(root.join("wrong"))?;
+        }
+        return Ok(());
+    }
+    let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let dir = tempfile::tempdir()?;
+    let parent = "00000000-0000-4000-8000-000000000001";
+    fs::write(root.join(parent), "parent-only")?;
+    let mut s = Session { id: Some(parent.into()), started: true, fork: true };
+    let call = |n: &str, s: &Session| -> Result<Observed> {
+        let mut stream = Stream::create(&dir.path().join(n))?;
+        let result = if std::env::var("ASSCODE_TEST_TRANSCRIPTS")? == "codex" {
+            codex("review", None, dir.path(), dir.path(), None, Some(s), &mut stream)
+        } else {
+            claude("review", "private rules", None, dir.path(), None, Some(s), &mut stream)
+        };
+        result.map_err(|e| anyhow::anyhow!("{e:?}"))
+    };
+    let b = call("one", &s)?;
+    assert_eq!(b.answer, "parent-only");
+    s.accept(b.session.as_deref())?;
+    assert_eq!(call("two", &s)?.answer, "parent-only private-child");
+    assert_eq!(fs::read_to_string(root.join(parent))?, "parent-only");
+    fs::write(root.join("wrong"), "")?;
+    assert!(call("wrong", &s).is_err());
     Ok(())
 }
