@@ -225,3 +225,7 @@ Source 19a6391 passed GitHub CI. Clean makepkg --check passed. Local package SHA
 ## 2026-12-20 · Evidence reviews, 1.0.21-1 candidate
 
 Separate development worktree from e94e59e. Added local report references, native chooser, provider branch checks and masked command display. Provider transcript stubs, four core branch pairings and a private GTK chooser test passed. The GTK fixture uses a worker receipt stub and preserves two files and draft text. Build first failed on moved GTK handles, then lint flagged nested conditions and item order. Corrected those before rerunning. No live provider calls. Next check the final package, desktop registration and publication. Video stays local. Fresh history and tracked workspace checks depend on local records. Cross-provider packets are bounded.
+
+## 2026-12-20 · Quiet background completions
+
+Isolated checkout from 0526df4. Version 1.0.23-1 removes the desktop notifier's scan of bash-jobs. Command receipts and status collection stay intact. The completion regression failed on 1.0.22-1 and passed with success, failure, timeout and cancellation fixtures after the change. Cargo workspace tests, rustfmt, Clippy with warnings denied and the running supervisor question test passed. Logs are under target/quiet-{before,after}.log. Test packaging from the reviewed archive next. No live replacement.

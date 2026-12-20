@@ -63,6 +63,7 @@ asscode/
 │   ├── release-notes/v1.0.17-1.md # Inline visual evidence and Markdown chat
 │   ├── release-notes/v1.0.22-1.md # Plasma opener and configurable Ctrl+Q
 │   ├── release-notes/v1.0.21-1.md # Evidence reviews and optional providers
+│   ├── release-notes/v1.0.23-1.md # Quiet background shell completions
 │   └── release-notes/v1.0.20-1.md # Multi-file chat and Copy cursor
 ├── usage-meter/               # Plasma widget and plan, system and GPU helper
 │   ├── tests/test_read_limits.py # Status-line fallback checks

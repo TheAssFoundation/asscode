@@ -60,8 +60,6 @@ pub struct Snapshot {
     pub approvals: BTreeMap<String, String>,
     /// Pending setting request id -> setting.
     pub requests: BTreeMap<String, String>,
-    /// Finished background jobs (id -> command, exit status).
-    pub finished_jobs: BTreeMap<String, (String, String)>,
     /// Rule changes a model proposed, waiting for the owner (id -> file).
     pub rule_changes: BTreeMap<String, String>,
 }
@@ -130,15 +128,6 @@ pub fn changes(before: &Snapshot, now: &Snapshot) -> Vec<(String, String, Target
             out.push(("Rule change waiting for your approval".to_owned(), short(file, 120), target));
         }
     }
-    for (id, (command, status)) in &now.finished_jobs {
-        if !before.finished_jobs.contains_key(id) {
-            out.push((
-                format!("Background job finished ({status})"),
-                short(command, 120),
-                page(crate::backend::PAGE_CHAT),
-            ));
-        }
-    }
     out
 }
 
@@ -172,28 +161,6 @@ pub fn snapshot(store: &Path) -> Snapshot {
     }
     for proposal in asscode_mcp::rule_changes::pending(store) {
         now.rule_changes.insert(proposal.id, proposal.shown);
-    }
-    for entry in fs::read_dir(asscode_mcp::background::jobs_dir(store)).into_iter().flatten().flatten() {
-        let dir = entry.path();
-        let Ok(done) = fs::read(dir.join("done.json")) else { continue };
-        let done: serde_json::Value = serde_json::from_slice(&done).unwrap_or_default();
-        let spec: serde_json::Value = fs::read(dir.join("spec.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let status = if done["timed_out"] == true {
-            "timed out".to_owned()
-        } else {
-            match done["code"].as_i64() {
-                Some(0) => "exit 0".to_owned(),
-                Some(code) => format!("exit {code}"),
-                None => "stopped".to_owned(),
-            }
-        };
-        now.finished_jobs.insert(
-            entry.file_name().to_string_lossy().into_owned(),
-            (spec["command"].as_str().unwrap_or_default().to_owned(), status),
-        );
     }
     now
 }
@@ -372,6 +339,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_commands_finish_quietly() {
+        let store = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let before = snapshot(store.path());
+        for (id, result) in
+            [("b1", r#"{"code":0}"#), ("b2", r#"{"code":1}"#), ("b3", r#"{"timed_out":true}"#), ("b4", "{}")]
+        {
+            let dir = asscode_mcp::background::jobs_dir(store.path()).join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("spec.json"), r#"{"command":"sample"}"#).unwrap();
+            fs::write(dir.join("done.json"), result).unwrap();
+            assert!(changes(&before, &snapshot(store.path())).is_empty());
+            assert_eq!(fs::read_to_string(dir.join("done.json")).unwrap(), result);
+        }
+    }
+
+    #[test]
     fn only_changes_are_announced() {
         let mut before = Snapshot::default();
         before.jobs.insert("j1".into(), ("running".into(), "Bake the barrels".into(), String::new()));
@@ -386,7 +369,6 @@ mod tests {
         now.questions.insert("q2".into(), "Which colour?".into());
         now.approvals.insert("7".into(), "deploy".into());
         now.requests.insert("r1".into(), "network".into());
-        now.finished_jobs.insert("b1".into(), ("blender -b scene.blend".into(), "exit 0".into()));
         now.rule_changes.insert("r1".into(), "AGENTS.md".into());
         let said = changes(&before, &now);
         let titles: Vec<&str> = said.iter().map(|(title, ..)| title.as_str()).collect();
@@ -400,7 +382,6 @@ mod tests {
                 "Command waiting for your approval",
                 "A model asks to switch on network",
                 "Rule change waiting for your approval",
-                "Background job finished (exit 0)",
             ]
         );
         assert_eq!(said[6].2, Target { page: 2, key: Some("rule:r1".into()), chat: None });
