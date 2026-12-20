@@ -200,6 +200,8 @@ fn code_box(view: &gtk::TextView, lang: &str, code: &str) -> gtk::Box {
     name.set_hexpand(true);
     let copy = gtk::Button::with_label("Copy");
     copy.add_css_class("flat");
+    copy.set_widget_name("chat-copy-code");
+    copy.set_cursor_from_name(Some("pointer"));
     copy.set_tooltip_text(Some("Copy this code block"));
     let text = code.to_owned();
     copy.connect_clicked(move |button| {

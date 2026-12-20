@@ -18,3 +18,6 @@ asscode-context.workspace = true
 asscode-policy.workspace = true
 asscode-store.workspace = true
 tempfile = "3"
+
+[dev-dependencies]
+image.workspace = true

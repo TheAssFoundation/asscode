@@ -58,7 +58,8 @@ asscode/
 │   ├── release-notes/v1.0.14-1.md # Unsent chat drafts and visible shortcut
 │   ├── release-notes/v1.0.15-1.md # Clipboard support for chat
 │   ├── release-notes/v1.0.16-1.md # Busy chat delivery and automatic follow-ups
-│   └── release-notes/v1.0.17-1.md # Inline visual evidence and Markdown chat
+│   ├── release-notes/v1.0.17-1.md # Inline visual evidence and Markdown chat
+│   └── release-notes/v1.0.20-1.md # Multi-file chat and Copy cursor
 ├── usage-meter/               # Plasma widget and plan, system and GPU helper
 │   ├── tests/test_read_limits.py # Status-line fallback checks
 │   └── tests/test_claude_usage.py # Structured /usage and billing checks

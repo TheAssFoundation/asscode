@@ -43,7 +43,7 @@ jobs:
           # A real notification needs a desktop session's notification service, which the runner has not.
           python3 tests/fake_ollama.py &
           xvfb-run -a cargo test --locked -p asscode-app -- --ignored --skip sends_a_real_notification --skip attachment_and_decision_preview
-          xvfb-run -a cargo test --locked -p asscode-app attachment_and_decision_preview -- --ignored
+          ASSCODE_TEST_PRIVATE_CLIPBOARD=1 xvfb-run -a cargo test --locked -p asscode-app attachment_and_decision_preview -- --ignored
       - name: Enforcement and session regressions
         run: |
           python3 tests/kernel_policy.py

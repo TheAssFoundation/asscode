@@ -1181,6 +1181,15 @@ fn desktop_commits_real_operator_actions() {
     // Fenced code is a code box (a widget in the chat view), not buffer text; its fence lines are never shown.
     assert!(!view_text().contains("```sh"), "fence line shown as text");
     assert!(has_label_starting(&root, "echo '<sample>'"), "code block not drawn as a code box");
+    let copy = widget::<gtk::Button>(&root, "chat-copy-code");
+    assert_eq!(copy.cursor().unwrap().name().as_deref(), Some("pointer"));
+    if let Some(coord) = std::env::var_os("ASSCODE_COPY_PROOF") {
+        let bounds = copy.compute_bounds(&root).unwrap();
+        fs::write(coord, format!("{} {}", bounds.x() + bounds.width() / 2., bounds.y() + bounds.height() / 2.))
+            .unwrap();
+        let start = Instant::now();
+        wait_for(|| start.elapsed() > Duration::from_secs(3));
+    }
     follow.set_active(false);
     scroll.set_value(150.);
     fs::write(live_dir.join("stream.txt"), format!("{stream}\nExtra result")).unwrap();
@@ -1387,12 +1396,39 @@ fn attachment_and_decision_preview() {
         clipboard.set(&files);
         gtk::prelude::WidgetExt::activate_action(&input, "chat.paste", None).unwrap();
         wait_for(|| row.observe_children().n_items() == 4);
+        let batch = gtk::gdk::FileList::from_array(&[
+            gio::File::for_path(tmp.path().join("notes.txt")),
+            gio::File::for_path(tmp.path().join("logo.png")),
+        ]);
+        clipboard.set(&batch);
         paste.emit_clicked();
-        assert_eq!(row.observe_children().n_items(), 4);
-        for _ in 0..2 {
+        input.emit_paste_clipboard();
+        wait_for(|| row.observe_children().n_items() == 8);
+        paste.emit_clicked();
+        let notice = widget::<gtk::Label>(&root, "notice");
+        wait_for(|| notice.text().contains("limit of 8"));
+        assert_eq!(row.observe_children().n_items(), 8);
+        for _ in 0..6 {
             widget::<gtk::Button>(&root, "chat-remove-attachment").emit_clicked();
         }
         assert_eq!(input.buffer().char_count(), 0);
+        // Partial batch and immediate Send. Never submit the remaining files automatically.
+        let empty = tmp.path().join("empty.txt");
+        fs::write(&empty, []).unwrap();
+        input.buffer().set_text("keep typing");
+        clipboard.set(&gtk::gdk::FileList::from_array(&[
+            gio::File::for_path(&empty),
+            gio::File::for_path(tmp.path().join("notes.txt")),
+        ]));
+        input.emit_paste_clipboard();
+        widget::<gtk::Button>(&root, "chat-send").emit_clicked();
+        wait_for(|| notice.text().contains("empty.txt") && row.observe_children().n_items() == 3);
+        let start = Instant::now();
+        wait_for(|| start.elapsed() > Duration::from_millis(120));
+        assert!(notice.text().contains("press Send again"));
+        assert_eq!(input.buffer().char_count(), 11);
+        row.last_child().unwrap().downcast::<gtk::Button>().unwrap().emit_clicked();
+        input.buffer().set_text("");
     }
     if let Some(path) = std::env::var_os("ASSCODE_ATTACHMENT_PROOF") {
         let child = win.child().unwrap();
@@ -1438,17 +1474,9 @@ fn attachment_and_decision_preview() {
 }
 
 fn draft_row(root: &gtk::Widget) -> gtk::Widget {
-    widget::<gtk::Button>(root, "chat-attach")
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .last_child()
-        .unwrap()
-        .first_child()
-        .unwrap()
+    widget::<gtk::Box>(root, "attachment-row").upcast()
 }
-fn drop_draft_files(root: &gtk::Widget, dir: &std::path::Path) {
+fn start_drop(root: &gtk::Widget, dir: &std::path::Path) {
     let attach = widget::<gtk::Button>(root, "chat-attach");
     wait_for(|| attach.is_mapped());
     let inner = attach.parent().unwrap().parent().unwrap().parent().unwrap();
@@ -1465,6 +1493,9 @@ fn drop_draft_files(root: &gtk::Widget, dir: &std::path::Path) {
     let files = gtk::gdk::FileList::from_array(&[gio::File::for_path(note), gio::File::for_path(logo)]);
     let value = glib::BoxedValue(files.to_value());
     assert!(drop.emit_by_name::<bool>("drop", &[&value, &0.0f64, &0.0f64]));
+}
+fn drop_draft_files(root: &gtk::Widget, dir: &std::path::Path) {
+    start_drop(root, dir);
     let row = draft_row(root);
     wait_for(|| row.is_mapped() && row.width() > 0 && row.observe_children().n_items() == 2);
 }
@@ -1507,6 +1538,13 @@ fn draft_restart() {
     input.set_text("existing conversation");
     widget::<gtk::Button>(&root, "new-chat").emit_clicked();
     assert_eq!(input.char_count(), 0);
+    start_drop(&root, tmp.path());
+    widget::<gtk::ToggleButton>(&root, "chat-tab").emit_by_name::<()>("clicked", &[]);
+    let notice = widget::<gtk::Label>(&root, "notice");
+    wait_for(|| notice.text().contains("Pending attachments cancelled"));
+    assert_eq!(draft_row(&root).observe_children().n_items(), 0);
+    assert_eq!(input.text(&input.start_iter(), &input.end_iter(), false), "existing conversation");
+    widget::<gtk::Button>(&root, "new-chat").emit_clicked();
     input.set_text("new draft 🌎\nsecond line");
     drop_draft_files(&root, tmp.path());
     win.close();

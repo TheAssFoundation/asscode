@@ -32,6 +32,7 @@ struct State {
     active: Option<Tab>,
     editing: Option<Tab>,
     files_changed: bool,
+    epoch: u64,
     /// Turn workers started by this window, by chat id.
     workers: HashMap<String, Child>,
     /// What the conversation view shows now (re-rendered only when it changes).
@@ -74,6 +75,7 @@ impl State {
             return Ok(());
         }
         self.flush(store, buffer)?;
+        self.epoch += 1;
         if let Some(old) = self.editing.take() {
             self.files.remove(&old);
         }
@@ -1111,7 +1113,8 @@ pub fn build(
             let (tray, state, send, waiting, notice) =
                 (deferred_tray.clone(), state.clone(), do_send.clone(), waiting.clone(), notice.clone());
             let tab = state.borrow().active.clone();
-            let count = state.borrow().files().len();
+            let epoch = state.borrow().epoch;
+            let revision = tray.revision();
             let buffer = input.buffer();
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
             glib::timeout_add_local(Duration::from_millis(40), move || {
@@ -1119,7 +1122,11 @@ pub fn build(
                     return glib::ControlFlow::Continue;
                 }
                 waiting.set(false);
-                if state.borrow().active == tab && state.borrow().files().len() > count {
+                if state.borrow().active == tab
+                    && state.borrow().epoch == epoch
+                    && tray.revision() == revision
+                    && !tray.failed()
+                {
                     if buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == text {
                         send();
                     } else {

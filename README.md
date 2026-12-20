@@ -162,12 +162,12 @@ A forced quit can lose changes since the last switch.
 **Attachments.** Choose **Attach…** or drop local files into the chat. Check the
 names and thumbnails, then click a file to remove it or **Send** to share copies
 with the selected provider. No folder access is required. You can send files
-without a message. Wait for a running answer to finish before sending attachments.
+without a message. During a running answer, attachments go into the follow-up queue.
 
-- Up to four files per message. UTF-8 text is limited to 128 KiB in total.
+- Up to eight files per message via Attach…, drag and drop or Ctrl+V. Scroll the attachment strip to remove files. Review any rejected files and press Send again. Drafts and queued messages must fit in 32 MiB including base64. UTF-8 text is limited to 128 KiB in total.
   Ollama accepts text within its smaller context budget.
 - Claude and Codex accept PNG, JPEG, WebP and GIF with a vision-capable model.
-  The maximum input size is 16 MiB per image. AssCode sends a static PNG preview
+  The maximum input size is 16 MiB per file. AssCode sends a static PNG preview of at most 5 MiB,
   up to 1024 pixels on the long side, using the first frame for animations.
 - Files are captured at selection time. Sent copies stay in the local chat turn
   and may be retained by the provider. Check the contents before sending.

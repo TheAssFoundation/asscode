@@ -3,7 +3,7 @@ use super::*;
 use std::io::{Cursor, Read};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_FILES: usize = 4;
+pub use asscode_providers::MAX_ATTACHMENTS as MAX_FILES;
 const TEXT_LIMIT: usize = 128 * 1024;
 
 pub struct Attachment {
@@ -74,6 +74,7 @@ impl Attachment {
                 picture = picture.thumbnail(1024, 1024);
             }
             picture.to_rgba8().write_to(&mut png, image::ImageFormat::Png)?;
+            ensure!(png.get_ref().len() <= 5 * 1024 * 1024, "Normalized picture exceeds 5 MiB");
             Data::Png(png.into_inner())
         } else {
             ensure!(bytes.len() <= TEXT_LIMIT, "Text files must fit in 128 KiB");
@@ -90,15 +91,20 @@ impl Attachment {
 }
 
 pub fn validate(files: &[Attachment], provider: Provider) -> Result<()> {
-    ensure!(files.len() <= MAX_FILES, "Attach up to four files per message");
+    validate_capacity(files)?;
+    ensure!(
+        provider != Provider::Ollama || files.iter().all(|file| file.image().is_none()),
+        "Pictures require Claude or Codex. Remove the picture to use Ollama."
+    );
+    Ok(())
+}
+
+fn validate_capacity(files: &[Attachment]) -> Result<()> {
+    ensure!(files.len() <= MAX_FILES, "Attach up to eight files per message");
     let mut total = 0;
     for f in files {
-        match &f.data {
-            Data::Png(_) => ensure!(
-                provider != Provider::Ollama,
-                "Pictures require Claude or Codex. Remove the picture to use Ollama."
-            ),
-            Data::Text(t) => total += t.len(),
+        if let Data::Text(t) = &f.data {
+            total += t.len();
         }
     }
     ensure!(total <= TEXT_LIMIT, "Text attachments together must fit in 128 KiB");
@@ -152,14 +158,18 @@ pub fn save_draft(store: &Path, id: Option<&str>, text: &str, files: &[Attachmen
 }
 
 pub(super) fn save_snapshot(path: &Path, text: &str, files: &[Attachment]) -> Result<()> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     if text.is_empty() && files.is_empty() {
         return match fs::remove_file(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => Ok(result?),
         };
     }
-    ensure!(files.len() <= MAX_FILES, "Too many files");
+    write_atomic(path, &encode_snapshot(text, files)?)
+}
+
+fn encode_snapshot(text: &str, files: &[Attachment]) -> Result<Vec<u8>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    validate_capacity(files)?;
     let files = files
         .iter()
         .map(|f| {
@@ -172,7 +182,23 @@ pub(super) fn save_snapshot(path: &Path, text: &str, files: &[Attachment]) -> Re
         .collect();
     let bytes = serde_json::to_vec(&Draft { text: text.into(), files })?;
     ensure!(bytes.len() <= 32 * 1024 * 1024, "Draft exceeds 32 MiB");
-    write_atomic(path, &bytes)
+    Ok(bytes)
+}
+
+/// Match the JSON shape and padded base64 length without copying image buffers on the GTK thread.
+pub fn check_capacity(text: &str, files: &[Attachment]) -> Result<()> {
+    validate_capacity(files)?;
+    let skeleton = Draft { text: text.into(), files: files.iter().map(|f| (f.name.clone(), String::new())).collect() };
+    let mut size = serde_json::to_vec(&skeleton)?.len();
+    for file in files {
+        let n = match &file.data {
+            Data::Text(t) => t.len(),
+            Data::Png(p) => p.len(),
+        };
+        size += n.div_ceil(3) * 4;
+    }
+    ensure!(size <= 32 * 1024 * 1024, "Draft exceeds 32 MiB");
+    Ok(())
 }
 
 pub fn load_draft(store: &Path, id: Option<&str>) -> Result<(String, Vec<Attachment>)> {
@@ -274,4 +300,61 @@ mod tests {
         assert!(Attachment::read(&link).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn eight_file_queue_and_limits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = tmp.path();
+    let mut files = Vec::new();
+    for (name, marker) in [("one note.md", "FIRST-71"), ("café.md", "SECOND-82")] {
+        fs::write(store.join(name), marker)?;
+        files.push(Attachment::read(&store.join(name))?);
+    }
+    for i in 1..=6 {
+        let path = store.join(format!("Frame {i}.webp"));
+        image::RgbImage::from_pixel(640, 360, image::Rgb([i * 32, 45, 200 - i * 20])).save(&path)?;
+        files.push(Attachment::read(&path)?);
+    }
+    check_capacity("typed", &files)?;
+    assert!(validate(&files, Provider::Ollama).is_err());
+    for provider in [Provider::Claude, Provider::OpenAi, Provider::Ollama] {
+        let chat = create(store, provider, None, None)?;
+        let batch = if provider == Provider::Ollama { &files[..2] } else { &files[..] };
+        let inbox = dir(store, &chat.id)?.join("follow-ups");
+        fs::create_dir_all(&inbox)?;
+        save_snapshot(&inbox.join("00000000000000000001-1.json"), "typed", batch)?;
+        let (text, recovered) = recover_queued(store, &chat.id)?;
+        assert_eq!(text, "typed");
+        assert_eq!(recovered.len(), batch.len());
+        let (text, draft) = load_draft(store, Some(&chat.id))?;
+        assert_eq!(draft.len(), batch.len());
+        send_files(store, &chat.id, &text, &draft)?;
+        let turn = &turns(store, &chat.id)[0].1;
+        let (mut prompt, _) = turn_prompt(store, &chat, 1, turn)?;
+        if provider == Provider::Ollama {
+            prompt = fs::read_to_string(turn.join(updates::LOCAL_INPUT))?;
+        }
+        for marker in ["FIRST-71", "SECOND-82"] {
+            assert_eq!(prompt.matches(marker).count(), 1);
+        }
+        for (i, file) in batch.iter().skip(2).enumerate() {
+            assert!(fs::read(turn.join(format!("image-{}.png", i + 1)))? == file.image().unwrap());
+        }
+    }
+    files.push(Attachment::read(&store.join("one note.md"))?);
+    assert!(check_capacity("", &files).is_err());
+    let large = (0..5)
+        .map(|i| Attachment { name: format!("{i}.png"), data: Data::Png(vec![0; 5 * 1024 * 1024]) })
+        .collect::<Vec<_>>();
+    assert!(check_capacity("", &large[..4]).is_ok());
+    assert!(check_capacity("", &large).is_err());
+    save_draft(store, None, "prior", &[])?;
+    assert!(save_draft(store, None, "new", &large).is_err());
+    assert_eq!(load_draft(store, None)?.0, "prior");
+    let notes = (0..2)
+        .map(|i| Attachment { name: format!("{i}.txt"), data: Data::Text("x".repeat(TEXT_LIMIT / 2 + 1)) })
+        .collect::<Vec<_>>();
+    assert!(check_capacity("", &notes).is_err());
+    Ok(())
 }

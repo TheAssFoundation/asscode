@@ -642,6 +642,8 @@ pub fn run_chat(job: &Job, dir: &Path, workdir: &Path, session: &mut Session) ->
     run_with(job, dir, Some((workdir, session)))
 }
 
+pub const MAX_ATTACHMENTS: usize = 8;
+
 fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> std::result::Result<String, Stop> {
     let config = Config::load().map_err(Stop::Failed)?;
     let model = job.model.as_deref().filter(|model| !model.is_empty() && *model != "default");
@@ -659,7 +661,7 @@ fn run_with(job: &Job, dir: &Path, mut chat: Option<(&Path, &mut Session)>) -> s
     let mut stream = Stream::create(&dir.join("stream.txt"))?;
     if chat.is_some() && dir.join("image-count").try_exists()? {
         let count: usize = fs::read_to_string(dir.join("image-count"))?.parse()?;
-        if !(1..=4).contains(&count) || job.provider == Provider::Ollama {
+        if !(1..=MAX_ATTACHMENTS).contains(&count) || job.provider == Provider::Ollama {
             return Err(Stop::Blocked("Unsupported image attachments".into()));
         }
         for index in 1..=count {
@@ -1503,18 +1505,7 @@ pub fn codex(
     if let Some(model) = model {
         args.extend(["--model", model]);
     }
-    // A chat keeps its thread in Codex's session store; later turns resume it (run options go before `resume`).
-    if let Some(session) = session {
-        args.retain(|arg| *arg != "--ephemeral");
-        if let (true, Some(id)) = (session.started, session.id.as_deref()) {
-            args.extend(["resume", id]);
-        }
-    }
-    // Both exec and exec resume accept repeated --image flags before the stdin marker.
-    for path in &stream.images {
-        args.extend(["--image", path.to_str().context("invalid attachment path")?]);
-    }
-    args.push("-");
+    codex_attachments(&mut args, session, &stream.images)?;
     // The owner's header values, read from their files now, live only in this codex process's environment.
     let mut headers = Vec::new();
     for (index, external) in mcp.map(|mcp| mcp.externals.as_slice()).unwrap_or_default().iter().enumerate() {
@@ -2139,5 +2130,57 @@ fn claude_attachments_are_content_blocks_not_paths() -> Result<()> {
     let parts = &event["message"]["content"];
     assert_eq!(parts[0]["text"], "two\nlines");
     assert_eq!(parts[1]["source"], json!({"type":"base64","media_type":"image/png","data":"AAEC"}));
+    Ok(())
+}
+
+fn codex_attachments<'a>(args: &mut Vec<&'a str>, session: Option<&'a Session>, images: &'a [PathBuf]) -> Result<()> {
+    // A chat keeps its thread in Codex's session store; later turns resume it (run options go before `resume`).
+    if let Some(session) = session {
+        args.retain(|arg| *arg != "--ephemeral");
+        if let (true, Some(id)) = (session.started, session.id.as_deref()) {
+            args.extend(["resume", id]);
+        }
+    }
+    // Both exec and exec resume accept repeated --image flags before the stdin marker.
+    for path in images {
+        args.extend(["--image", path.to_str().context("invalid attachment path")?]);
+    }
+    args.push("-");
+    Ok(())
+}
+
+#[test]
+fn ordered_image_batches() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let tmp = tempfile::tempdir()?;
+    let paths = (0..MAX_ATTACHMENTS).map(|i| tmp.path().join(format!("frame {i}.png"))).collect::<Vec<_>>();
+    for (i, path) in paths.iter().enumerate() {
+        image::RgbaImage::from_pixel(640, 360, image::Rgba([i as u8 * 30, 45, 200, 255])).save(path)?;
+    }
+    let prompt = "FIRST-71 SECOND-82";
+    for n in [6, 8] {
+        let input = claude_input(&mut Vec::new(), prompt, &paths[..n])?;
+        let event: Value = serde_json::from_str(&input)?;
+        let blocks = event["message"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), n + 1);
+        assert_eq!(blocks[0]["text"], prompt);
+        for (i, b) in blocks[1..].iter().enumerate() {
+            assert!(STANDARD.decode(b["source"]["data"].as_str().unwrap())? == fs::read(&paths[i])?);
+        }
+        for started in [false, true] {
+            let session = Session { id: Some("test".into()), started };
+            let mut args = vec!["exec", "--ephemeral"];
+            codex_attachments(&mut args, Some(&session), &paths[..n])?;
+            let mut expected = vec!["exec"];
+            if started {
+                expected.extend(["resume", "test"]);
+            }
+            for p in &paths[..n] {
+                expected.extend(["--image", p.to_str().unwrap()]);
+            }
+            expected.push("-");
+            assert_eq!(args, expected);
+        }
+    }
     Ok(())
 }
