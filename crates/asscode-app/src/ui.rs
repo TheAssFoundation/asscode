@@ -1208,7 +1208,13 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             });
         })
     };
-    check_claude();
+    let hosted_login = asscode_providers::Config::load().is_ok_and(|config| !config.local_only);
+    if hosted_login {
+        check_claude();
+    } else {
+        claude_login.set_sensitive(false);
+        claude_state.set_text("Claude login disabled by provider settings.");
+    }
     let claude_input: Rc<RefCell<Option<std::process::ChildStdin>>> = Rc::default();
     {
         let claude_input = Rc::clone(&claude_input);
@@ -1354,7 +1360,12 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             });
         })
     };
-    check_codex();
+    if hosted_login {
+        check_codex();
+    } else {
+        codex_login.set_sensitive(false);
+        codex_state.set_text("Codex login disabled by provider settings.");
+    }
     {
         let codex_state = codex_state.clone();
         let check_codex = Rc::clone(&check_codex);

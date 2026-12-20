@@ -87,3 +87,19 @@ with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(('127.0.0.1',
     assert not state['live_limits'] and not state['ai']['tools']
     server.shutdown()
     print('PASS 10 schema cases, metadata only and 9 worker races with restart, killed worker, guard origin and local meter')
+
+if '--desktop' in sys.argv:
+    with tempfile.TemporaryDirectory() as temp:
+        home=pathlib.Path(temp);cfg=home/'.config/asscode';cfg.mkdir(parents=True)
+        (cfg/'providers.toml').write_text('local_only=true\n')
+        for name in ['codex','claude']:
+            stub=home/name
+            stub.write_text('#!/bin/sh\necho attempted >> "$HOME/contact"\nexit 1\n')
+            stub.chmod(0o700)
+        env=dict(HOME=temp,PATH=temp+':/usr/bin',XDG_CONFIG_HOME=str(home/'.config'),XDG_DATA_HOME=temp+'/data',
+                 DISPLAY=os.environ['DISPLAY'],XAUTHORITY=os.environ['XAUTHORITY'],GTK_A11Y='none',GSK_RENDERER='cairo',
+                 GSETTINGS_BACKEND='memory',ASSCODE_DESKTOP_NO_AUTOSTART='1')
+        shot=home/'preview.png'
+        subprocess.run([binary.with_name('asscode-desktop'),'--store',home/'store','--preview',shot],env=env,check=True,timeout=30)
+        assert shot.stat().st_size>0 and not (home/'contact').exists()
+        print('PASS local-only GTK startup without hosted login calls')

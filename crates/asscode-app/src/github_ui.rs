@@ -69,6 +69,10 @@ pub fn sign_in() -> gtk::Box {
     state.set_widget_name("github-login-state");
     state.set_selectable(true);
     root.append(&state);
+    if !asscode_providers::Config::load().is_ok_and(|config| !config.local_only) {
+        state.set_text("GitHub sign-in disabled by provider settings.");
+        return root;
+    }
     let code = gtk::Entry::builder().editable(false).max_width_chars(12).build();
     code.set_widget_name("github-code");
     code.add_css_class("detail-title");
@@ -234,6 +238,10 @@ pub fn build(
     }
     inner.set_vexpand(true);
     root.append(&inner);
+    if !asscode_providers::Config::load().is_ok_and(|config| !config.local_only) {
+        inner.append(&label("GitHub access disabled by provider settings.", "muted"));
+        return root;
+    }
     let shown: Rc<RefCell<Shown>> = Rc::default();
     // Answers for a repository or an item that is no longer the chosen one are dropped.
     let turn = Rc::new(Cell::new(0u64));

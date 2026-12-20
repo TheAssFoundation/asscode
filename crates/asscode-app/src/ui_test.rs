@@ -1719,5 +1719,18 @@ fn local_route_preview() {
         capture_view(&win, &win.child().unwrap(), &proof.join(format!("route-{i}.png"))).unwrap();
     }
     assert!(!widget::<gtk::CheckButton>(&root, "chat-tools").is_sensitive());
+    widget::<gtk::ToggleButton>(&root, "nav-7").set_active(true);
+    let login = widget::<gtk::Button>(&root, "claude-login");
+    wait_for(|| login.is_mapped());
+    assert!(widget::<gtk::Label>(&root, "github-login-state").text().contains("disabled"));
+    assert!(!login.is_sensitive());
+    assert!(!widget::<gtk::Button>(&root, "codex-login").is_sensitive());
+    let scroller =
+        login.ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
+    let bounds = login.compute_bounds(&scroller).unwrap();
+    scroller.vadjustment().set_value(f64::from(bounds.y()) - 140.);
+    let start = Instant::now();
+    wait_for(|| start.elapsed().as_millis() > 1000);
+    capture_view(&win, &win.child().unwrap(), &proof.join("accounts.png")).unwrap();
     win.close();
 }

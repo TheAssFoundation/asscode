@@ -286,6 +286,7 @@ fn probe(provider: Provider, config: &Config, status: &mut Status) -> Result<()>
 
 /// Whether Claude Code is signed in with a Claude plan, as a sentence for the owner.
 pub fn claude_login_status() -> Result<String> {
+    ensure!(!Config::load()?.local_only, "Hosted login disabled by local-only profile");
     let exe = process::find("claude").context("the claude CLI (Claude Code) is not installed")?;
     let output = process::run_captured(&exe, &["auth", "status"], Duration::from_secs(15))?;
     let status: Value = serde_json::from_str(output.trim()).context("unexpected `claude auth status` output")?;
@@ -301,6 +302,7 @@ pub fn claude_login_status() -> Result<String> {
 /// `claude auth login` with a Claude plan: prints a sign-in link and, if the browser cannot hand the result back,
 /// waits for the code from the page on its standard input.
 pub fn claude_login() -> Result<std::process::Child> {
+    ensure!(!Config::load()?.local_only, "Hosted login disabled by local-only profile");
     let exe = process::find("claude").context("the claude CLI (Claude Code) is not installed")?;
     process::spawn_login_with_input(&exe, &["auth", "login", "--claudeai"])
 }
@@ -1494,11 +1496,13 @@ fn codex_home() -> Option<PathBuf> {
 /// sign-in link and waits for it to finish.
 /// Whether Codex is signed in for AssCode (its own Codex home), as a sentence for the owner.
 pub fn codex_login_status() -> Result<String> {
+    ensure!(!Config::load()?.local_only, "Hosted login disabled by local-only profile");
     let exe = process::find("codex").context("the codex CLI is not installed")?;
     codex_auth(&exe).map(|how| format!("Codex is signed in for AssCode ({how})."))
 }
 
 pub fn codex_login() -> Result<std::process::Child> {
+    ensure!(!Config::load()?.local_only, "Hosted login disabled by local-only profile");
     let exe = process::find("codex").context("the codex CLI is not installed")?;
     process::spawn_login(&exe)
 }

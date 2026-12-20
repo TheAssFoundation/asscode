@@ -237,3 +237,7 @@ Packaging check passed against the exact GitHub archive of 244b597. Source CI 50
 ## 2026-12-20 · Local broker CI
 
 Source run 50686749805 failed shell qualification on Noble. Bubblewrap 0.9 lacks overlay support. Built and checked upstream 0.13.1 with Meson 1.3.2. Pin it on the disposable runner only. Recheck CI and the new source archive before release.
+
+## 2026-12-20 · Local profile account isolation
+
+CI 50687339334 passed. During staged GTK startup a fresh local-only profile still invoked hosted login stubs. Disabled those checks, login actions and GitHub access in that profile. Added a desktop regression. Workspace, Clippy, offline web helper, login sentinel, route preview and private GTK tests passed. Rebuild the pin and check the final packaged profile matrix next.
