@@ -386,3 +386,7 @@ Run `target/debug/asscode --help` for the machine-facing entry points. See [poli
 Open a completed chat's evidence and select **Next agent**, or use **Next agent** in Chat if the desktop has no link handler. The link only opens the chooser. Selecting a route starts an informed review immediately, even after PASS. The reviewer can see earlier answers. A cross-provider transfer shares the history, checkpoint changes, recorded checks, supported screenshots and latest attachment batch with that provider. Video stays local. Use Stop to cancel. The most recent successful agent receives the next ordinary message. Previously saved drafts and queued messages stay separate.
 
 Claude Code, Codex and Ollama are optional. Each route requires its own available provider and the usual plan checks. Same-provider branching requires persistent history and native fork support. Ollama has no review route. Each selection defaults to one turn, with an optional maximum of four additional turns. Only an explicit FAIL with tool activity can continue the chain. A repeated identical failure ends it. Check the report yourself before accepting a result.
+
+## GitHub metrics
+
+[![TheAssFoundation GitHub metrics](https://raw.githubusercontent.com/TheAssFoundation/ass-reconnect/refs/heads/metrics/metrics.svg)](https://github.com/TheAssFoundation)
