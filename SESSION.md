@@ -229,3 +229,5 @@ Separate development worktree from e94e59e. Added local report references, nativ
 ## 2026-12-20 · Quiet background completions
 
 Isolated checkout from 0526df4. Version 1.0.23-1 removes the desktop notifier's scan of bash-jobs. Command receipts and status collection stay intact. The completion regression failed on 1.0.22-1 and passed with success, failure, timeout and cancellation fixtures after the change. Cargo workspace tests, rustfmt, Clippy with warnings denied and the running supervisor question test passed. Logs are under target/quiet-{before,after}.log. Test packaging from the reviewed archive next. No live replacement.
+
+Packaging check passed against the exact GitHub archive of 244b597. Source CI 50679885103 passed. makepkg --cleanbuild --check produced local 1.0.23-1 with SHA-256 d64249a5f83cdc62cb49acb1f1d0cf2318d0ffcaa99f2a6a336c38a3de08cdef. The release workflow and AUR publication follow the packaging commit. Owner installs separately.
