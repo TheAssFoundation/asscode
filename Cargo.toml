@@ -14,7 +14,7 @@ members = [
 
 [workspace.package]
 # Full public release number. Bump X.Y.Z for app changes, the final N only for repackaging.
-version = "1.0.21-1"
+version = "1.0.22-1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/TheAssFoundation/asscode"

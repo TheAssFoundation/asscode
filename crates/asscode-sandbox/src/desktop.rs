@@ -301,6 +301,7 @@ fn session_key(name: &str) -> bool {
             | "XDG_RUNTIME_DIR"
             | "XDG_SESSION_TYPE"
             | "XDG_CURRENT_DESKTOP"
+            | "KDE_SESSION_VERSION"
             | "XDG_SESSION_DESKTOP"
             | "XDG_CONFIG_HOME"
             | "XDG_DATA_HOME"
@@ -409,6 +410,13 @@ mod tests {
         assert!(child.try_wait().unwrap().is_some(), "the command outlived its caller");
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "started\n");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn plasma_openers_receive_the_session_version() {
+        // xdg-open falls back to KDE 3's kfmclient without this version.
+        assert!(session_key("KDE_SESSION_VERSION"));
+        assert!(!session_key("KDE_RANDOM_OVERRIDE"));
     }
 
     #[test]
