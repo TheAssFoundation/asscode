@@ -822,6 +822,86 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         .build();
     stack.add_named(&settings_scroll, Some("settings"));
     settings_view.append(&label("Settings", "detail-title"));
+    {
+        use gtk::gdk::{Key, ModifierType as Mods};
+        let default = (Key::q, Mods::CONTROL_MASK);
+        let initial = layout.borrow().quit_shortcut.as_deref().and_then(gtk::accelerator_parse).unwrap_or(default);
+        let row = horizontal(10);
+        row.append(&gtk::Label::new(Some("Quit AssCode")));
+        let current = gtk::ShortcutLabel::new(&gtk::accelerator_name(initial.0, initial.1));
+        row.append(&current);
+        let change = gtk::ToggleButton::with_label("Change shortcut");
+        let reset = gtk::Button::with_label("Reset to Ctrl+Q");
+        row.append(&change);
+        row.append(&reset);
+        settings_view.append(&row);
+        let target = win.downgrade();
+        let action = gio::SimpleAction::new("quit-asscode", None);
+        action.connect_activate(move |_, _| {
+            if let Some(window) = target.upgrade() {
+                window.close();
+            }
+        });
+        win.add_action(&action);
+        let app = app.clone();
+        let apply = move |key, mods| {
+            let name = gtk::accelerator_name(key, mods);
+            current.set_accelerator(&name);
+            app.set_accels_for_action("win.quit-asscode", &[&name]);
+        };
+        apply(initial.0, initial.1);
+        let layout = layout.clone();
+        let store = store.clone();
+        let notice = notice.clone();
+        let save = Rc::new(move |key, mods| {
+            let mut state = layout.borrow_mut();
+            let previous = state.quit_shortcut.take();
+            if (key, mods) != default {
+                state.quit_shortcut = Some(gtk::accelerator_name(key, mods).to_string());
+            }
+            if let Err(error) = state.save(&store) {
+                state.quit_shortcut = previous;
+                show_notice(&notice, Err(error));
+            } else {
+                apply(key, mods);
+            }
+        });
+        let restore = save.clone();
+        reset.connect_clicked(move |_| restore(default.0, default.1));
+        change.connect_toggled(|button| {
+            button.set_label(if button.is_active() { "Press shortcut · Esc cancels" } else { "Change shortcut" });
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let button = change.downgrade();
+        focus.connect_leave(move |_| {
+            if let Some(b) = button.upgrade() {
+                b.set_active(false);
+            }
+        });
+        change.add_controller(focus);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if !change.is_active() {
+                return glib::Propagation::Proceed;
+            }
+            let mods = state & gtk::accelerator_get_default_mod_mask();
+            let key = key.to_lower();
+            if key == Key::Escape {
+                change.set_active(false);
+            } else if mods.intersects(Mods::CONTROL_MASK | Mods::ALT_MASK | Mods::SUPER_MASK)
+                && gtk::accelerator_valid(key, mods)
+                && !matches!(key, Key::Return | Key::KP_Enter)
+            {
+                change.set_active(false);
+                save(key, mods);
+            } else {
+                change.set_label("Use Ctrl, Alt or Super · Esc cancels");
+            }
+            glib::Propagation::Stop
+        });
+        win.add_controller(keys);
+    }
     settings_view.append(&label(
         "Everything starts off. Changes apply to new commands. A running command keeps the access it started with.",
         "muted",

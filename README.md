@@ -271,6 +271,8 @@ finished. Clicking one opens what it is about (the job in Review, the chat,
 Approvals). Only changes are announced; turn them off per app in your desktop's
 notification settings.
 
+**Quit AssCode.** Press Ctrl+Q to close the window normally. In Settings, select Change shortcut and press a combination with Ctrl, Alt or Super. Escape cancels recording. Reset to Ctrl+Q restores the default.
+
 **More room.** The AssCode logo button at the top left (or F9) folds the side
 panel away and brings it back; the window remembers it.
 

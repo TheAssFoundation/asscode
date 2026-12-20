@@ -28,6 +28,7 @@ pub fn request_workspace_blur(window: &gtk::ApplicationWindow, display: &gdk::Di
 pub struct Layout {
     pub side_panel_hidden: bool,
     pub pause_chat_follow: bool,
+    pub quit_shortcut: Option<String>,
 }
 
 impl Layout {

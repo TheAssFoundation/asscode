@@ -15,7 +15,7 @@ asscode/
 │   │   ├── src/chat_ui/markdown.rs # Native selectable agent Markdown and code spans
 │   │   ├── src/chat_ui/attachments.rs # GTK picker, drops, preview and removal for each chat
 │   │   ├── src/chat_ui/reviewer.rs # Native Evidence review chooser
-│   │   ├── src/layout.rs       # Sidebar visibility and missing icon fallbacks
+│   │   ├── src/layout.rs       # Sidebar visibility, quit shortcut and missing icon fallbacks
 │   │   └── src/ui_test.rs      # GTK interaction and window checks
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
