@@ -26,7 +26,7 @@ pkgbase = asscode
 	optdepends = espeak-ng: speech when a model tells you something
 	optdepends = plasma-workspace: the Usage Meter widget (local.usagemeter) for the panel or desktop
 	options = !lto
-	source = asscode-054e4d32a32095567a087b4fd855010d000bfc7d.tar.gz::https://codeload.github.com/TheAssFoundation/asscode/tar.gz/054e4d32a32095567a087b4fd855010d000bfc7d
-	sha256sums = c4c09738ae44281736acfc4b9e182905218bbba9c3f43e8013acebda6359576f
+	source = asscode-cbeeb3bede8c79803e003de4e93ca79d06df3eb3.tar.gz::https://codeload.github.com/TheAssFoundation/asscode/tar.gz/cbeeb3bede8c79803e003de4e93ca79d06df3eb3
+	sha256sums = a1ade7ffcf56437ff70aee8a5dedc00c168b98989791b7c36f9e5487785d735d
 
 pkgname = asscode
