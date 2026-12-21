@@ -16,7 +16,7 @@ source_commit=$(sed -n 's/^_commit=//p' packaging/aur/PKGBUILD)
 export ASSCODE_AUR_BASE_TREE
 ASSCODE_AUR_BASE_TREE=$(git rev-parse HEAD^:packaging/aur)
 [[ -f "${AUR_KEY:-$HOME/.ssh/aur}" ]] || die 'Set AUR_KEY to your local maintainer key or use ~/.ssh/aur.'
-gh auth status --hostname github.com >/dev/null
+gh auth status --hostname github.com --active >/dev/null
 gh attestation verify --help | grep -q -- '--source-digest' || die 'Update github-cli to verify the release commit.'
 api() { gh api --hostname github.com "repos/$repo/$1" "${@:2}"; }
 current() {
