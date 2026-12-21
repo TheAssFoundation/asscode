@@ -68,6 +68,8 @@ class Usage(unittest.TestCase):
         meter._query()
         self.assertFalse(meter.entries(now)[0])
         self.assertNotIn('private detail', meter.snapshot[1])
+        # A failed query (for example at a window rollover) is retried within a minute, not five.
+        self.assertLessEqual(meter.next - helper.time.monotonic(), helper.ClaudeLimits.RETRY)
 
     def test_opt_out(self):
         self.assertIsNone(helper.Ai(['claude'], 5, False).claude)

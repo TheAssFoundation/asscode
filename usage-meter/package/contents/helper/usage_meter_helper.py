@@ -891,6 +891,7 @@ CLAUDE_REPORT_SRC = "Claude Code status line (rate_limits), through contents/hel
 class ClaudeLimits:
     """Claude Code's built-in /usage command. No model prompts or direct HTTP."""
     INTERVAL = 300
+    RETRY = 60
 
     def __init__(self):
         self.binary = shutil.which('claude')
@@ -929,6 +930,8 @@ class ClaudeLimits:
         except Exception as exc:
             # Never publish raw CLI output. Discard previous billing evidence on failure.
             self.snapshot = ([], 'Claude Code /usage unavailable (%s)' % type(exc).__name__)
+            # Ask again soon: a report taken as a window rolls over carries the old reset time.
+            self.next = time.monotonic() + self.RETRY
         finally:
             self.busy = False
 
@@ -1088,7 +1091,11 @@ class Ai:
             if entry:
                 limits["tools"].append(entry)
             else:
-                reasons.append("ChatGPT: %s." % (self.codex.error or "waiting for the first answer"))
+                why = self.codex.error or "waiting for the first answer"
+                reasons.append("ChatGPT: %s." % why)
+                # Keep the row, so AssCode says why instead of leaving ChatGPT out.
+                limits["tools"].append({"key": "codex", "name": "ChatGPT", "windows": [], "error": why,
+                                        "unavailable": why, "src": "codex app-server"})
         limits["tools"].sort(key=lambda t: t["key"])
         limits["ok"] = bool(limits["tools"])
         if reasons:

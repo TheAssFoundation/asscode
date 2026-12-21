@@ -41,7 +41,15 @@ class CodexLimits(unittest.TestCase):
         return self.ai._limits(helper.time.time())
 
     def codex(self, report):
-        return [t for t in report["tools"] if t["key"] == "codex"]
+        # A reading has windows; a row without them only says why ChatGPT is unavailable.
+        return [t for t in report["tools"] if t["key"] == "codex" and t["windows"]]
+
+    def test_unavailable_codex_keeps_a_row_with_the_reason(self):
+        ai = helper.Ai(["codex"], 5, True)
+        ai.codex.binary = None
+        ai.codex.error = "the Codex CLI is not installed"
+        row, = [t for t in ai._limits(helper.time.time())["tools"] if t["key"] == "codex"]
+        self.assertEqual((row["windows"], row["error"]), ([], "the Codex CLI is not installed"))
 
     def test_week_only_and_real_refill(self):
         for used, left in ((99, 1), (0, 100), (12.5, 87.5), (100, 0)):

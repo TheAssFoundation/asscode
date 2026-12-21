@@ -73,9 +73,9 @@ pub fn admit(config: &Config, provider: Provider, model: Option<&str>) -> Result
         );
         return Ok(());
     };
-    let state: Value = serde_json::from_slice(&fs::read(&path)?).context("unreadable Usage Meter state")?;
+    let state: Option<Value> = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs_f64();
-    admit_reading(&state, now, config.min_remaining_percent, provider, model)
+    verdict(state.as_ref(), now, config.min_remaining_percent, provider, model)
 }
 
 /// The verdict `admit` would give right now with the saved configuration, without starting the Usage Meter (for
@@ -91,12 +91,133 @@ pub fn may_run(provider: Provider, model: Option<&str>) -> Result<()> {
     if provider == Provider::Ollama || config.admission == "none" {
         return Ok(());
     }
-    let Some(state) = read_state() else {
-        ensure!(config.admission != "usage-meter", "no Usage Meter reading is available");
+    let state = read_state();
+    if state.is_none() && config.admission != "usage-meter" {
         return Ok(());
-    };
+    }
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs_f64();
-    admit_reading(&state, now, config.min_remaining_percent, provider, model)
+    verdict(state.as_ref(), now, config.min_remaining_percent, provider, model)
+}
+
+/// How long the last good Claude reading may stand in for an unreadable Usage Meter.
+const FALLBACK_SECS: f64 = 6.0 * 3600.0;
+
+/// The last fresh Claude reading that passed admission (`$XDG_DATA_HOME/asscode/last-claude-limits.json`).
+fn last_good_path() -> Option<PathBuf> {
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| crate::config::home().map(|home| home.join(".local/share")))?;
+    Some(base.join("asscode/last-claude-limits.json"))
+}
+
+fn claude_entries(state: &Value) -> Vec<Value> {
+    let tools = state["ai"]["limits"]["tools"].as_array().into_iter().flatten();
+    tools
+        .filter(|tool| tool["key"].as_str().is_some_and(|key| key == "claude" || key.starts_with("claude_")))
+        .cloned()
+        .collect()
+}
+
+fn remember(state: &Value) {
+    let Some(path) = last_good_path() else { return };
+    let saved = serde_json::json!({"ai": {"limits": {"tools": claude_entries(state)}}});
+    let Some(dir) = path.parent() else { return };
+    let temp = dir.join(".last-claude-limits.json.tmp");
+    let written = fs::create_dir_all(dir).is_ok()
+        && fs::write(&temp, saved.to_string()).is_ok()
+        && fs::set_permissions(&temp, std::os::unix::fs::PermissionsExt::from_mode(0o600)).is_ok();
+    if !written || fs::rename(&temp, &path).is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+}
+
+fn last_good() -> Option<Value> {
+    last_good_path().and_then(|path| fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// True when a Claude entry carries a current answer: no error, not stale, fresh and with windows.
+fn usable(entry: &Value, now: f64) -> bool {
+    let updated = entry["updated"].as_f64().unwrap_or(-1.0);
+    entry["error"].is_null()
+        && entry["stale"] != true
+        && (0.0..=FRESH_SECS).contains(&(now - updated))
+        && entry["windows"].as_array().is_some_and(|windows| !windows.is_empty())
+}
+
+/// The strict verdict, with one fallback for Claude: when the Usage Meter cannot give a current reading (helper
+/// down, `/usage` failing, the moment a window rolls over), the last good reading may admit the job for up to
+/// `FALLBACK_SECS` if it confirmed extra usage off and every window still had the reserve left or has reset since.
+/// With extra usage off the provider stops at the plan limit, so nothing can be billed; while the job runs, the
+/// CLI's own rate-limit events are still checked. A current reading that refuses (a window used up, extra usage
+/// on) is never overridden.
+fn verdict(state: Option<&Value>, now: f64, min_remaining: f64, provider: Provider, model: Option<&str>) -> Result<()> {
+    let strict = match state {
+        Some(state) => admit_reading(state, now, min_remaining, provider, model),
+        None => Err(anyhow::anyhow!("no Usage Meter reading is available; nothing was sent")),
+    };
+    if provider != Provider::Claude {
+        return strict;
+    }
+    let live = state.map(claude_entries).unwrap_or_default();
+    let relevant = |entry: &&Value| {
+        let name = entry["key"].as_str().unwrap_or_default().trim_start_matches("claude_");
+        entry["key"] == "claude" || model.unwrap_or("default").to_ascii_lowercase().contains(name)
+    };
+    match strict {
+        Ok(()) => {
+            if live.iter().filter(relevant).all(|entry| usable(entry, now)) {
+                remember(state.unwrap_or(&Value::Null));
+            }
+            Ok(())
+        }
+        Err(error) => {
+            let unreadable = !live.iter().any(|entry| entry["key"] == "claude")
+                || live.iter().filter(relevant).any(|entry| !usable(entry, now));
+            if !unreadable || live.iter().any(|entry| entry["credits_enabled"] == true) {
+                return Err(error);
+            }
+            let last = last_good().with_context(|| format!("{error:#} (no earlier good reading to fall back on)"))?;
+            fallback(&last, now, min_remaining, model)
+                .map_err(|why| error.context(format!("fallback refused: {why:#}")))
+        }
+    }
+}
+
+/// Admission on the last good Claude reading alone (see `verdict`).
+fn fallback(last: &Value, now: f64, min_remaining: f64, model: Option<&str>) -> Result<()> {
+    let tools = claude_entries(last);
+    let general =
+        tools.iter().find(|tool| tool["key"] == "claude").context("the last good reading has no Claude entry")?;
+    ensure!(general["credits_enabled"] == false, "the last good reading did not confirm extra usage off");
+    let model = model.unwrap_or("default").to_ascii_lowercase();
+    for tool in &tools {
+        let name = tool["key"].as_str().unwrap_or_default().trim_start_matches("claude_");
+        if tool["key"] != "claude" && !model.contains(name) {
+            continue;
+        }
+        let updated = tool["updated"].as_f64().unwrap_or(-1.0);
+        ensure!(
+            updated <= now && now - updated <= FALLBACK_SECS,
+            "the last good {} reading is older than {} hours",
+            tool["name"].as_str().unwrap_or("Claude"),
+            FALLBACK_SECS / 3600.0
+        );
+        let windows = tool["windows"].as_array().filter(|windows| !windows.is_empty());
+        for window in windows.context("the last good reading has no plan windows")? {
+            if window["resets_at"].as_f64().is_some_and(|at| at <= now) {
+                continue; // that window has started over since the reading
+            }
+            let remaining = window["remaining"].as_f64().context("plan window without a remaining share")?;
+            ensure!(
+                remaining > 0.0 && remaining >= min_remaining,
+                "{} {} window had {remaining:.1}% left at the last good reading",
+                tool["name"].as_str().unwrap_or("Claude"),
+                window["label"].as_str().unwrap_or("plan")
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The plan with the most left of those that may run a job now, under the same reserve as any other job, and how much
@@ -406,6 +527,46 @@ mod tests {
         for other in [Some("opus"), Some("sonnet"), None] {
             assert!(admit_reading(&state, now, 5.0, Provider::Claude, other).is_ok(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn an_unreadable_meter_falls_back_only_on_a_safe_last_reading() {
+        let now = 100_000.0;
+        let last = |age: f64, remaining: f64, credits: bool| {
+            json!({"ai":{"limits":{"tools":[{"key":"claude","name":"Claude","updated":now - age,"credits_enabled":credits,
+                "windows":[{"label":"5 h","remaining":remaining,"resets_at":now + 600.0}]}]}}})
+        };
+        assert!(fallback(&last(3600.0, 50.0, false), now, 5.0, None).is_ok());
+        assert!(fallback(&last(3600.0, 50.0, true), now, 5.0, None).is_err(), "extra usage on");
+        assert!(fallback(&last(7.0 * 3600.0, 50.0, false), now, 5.0, None).is_err(), "too old");
+        assert!(fallback(&last(3600.0, 3.0, false), now, 5.0, None).is_err(), "below the reserve");
+        let mut rolled = last(3600.0, 0.0, false);
+        rolled["ai"]["limits"]["tools"][0]["windows"][0]["resets_at"] = json!(now - 1.0);
+        assert!(fallback(&rolled, now, 5.0, None).is_ok(), "the used-up window has reset since");
+        // A model with its own limit needs its own recent reading.
+        assert!(fallback(&last(60.0, 50.0, false), now, 5.0, Some("claude-fable-5-2")).is_ok());
+        let mut fable = last(60.0, 50.0, false);
+        fable["ai"]["limits"]["tools"].as_array_mut().unwrap().push(json!({"key":"claude_fable","name":"Claude Fable",
+            "updated":now - 60.0,"windows":[{"label":"Week","remaining":0.0,"resets_at":now + 9000.0}]}));
+        assert!(fallback(&fable, now, 5.0, Some("claude-fable-5-2")).is_err());
+        assert!(fallback(&fable, now, 5.0, Some("opus")).is_ok());
+    }
+
+    #[test]
+    fn a_current_refusal_is_never_overridden() {
+        let now = 100_000.0;
+        let fresh = |remaining: f64, credits: bool| {
+            json!({"ai":{"limits":{"tools":[{"key":"claude","updated":now - 10.0,"credits_enabled":credits,
+                "windows":[{"label":"5 h","remaining":remaining}]}]}}})
+        };
+        let errored = json!({"ai":{"limits":{"tools":[{"key":"claude","windows":[],"error":"Claude Code /usage unavailable (ValueError)"}]}}});
+        for live in [fresh(2.0, false), fresh(80.0, true)] {
+            let reading = claude_entries(&live);
+            assert!(reading.iter().all(|entry| usable(entry, now)), "a current answer is not a fallback case");
+        }
+        assert!(!usable(&claude_entries(&errored)[0], now));
+        let stale = json!({"key":"claude","updated":now - 2000.0,"windows":[{"remaining":50}]});
+        assert!(!usable(&stale, now));
     }
 
     /// The owner's live Usage Meter reading (prints the verdicts; nothing is sent anywhere).
