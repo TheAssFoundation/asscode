@@ -29,6 +29,8 @@ pub struct Layout {
     pub side_panel_hidden: bool,
     pub pause_chat_follow: bool,
     pub quit_shortcut: Option<String>,
+    /// Text size in percent of the desktop's font; None is 100.
+    pub text_size: Option<u16>,
 }
 
 impl Layout {
@@ -88,4 +90,13 @@ fn sidebar_visibility_survives_restart() {
     assert!(!Layout::load(dir.path()).unwrap().side_panel_hidden);
     Layout { side_panel_hidden: true, ..Default::default() }.save(dir.path()).unwrap();
     assert!(Layout::load(dir.path()).unwrap().side_panel_hidden);
+}
+
+#[test]
+fn text_size_survives_restart_and_old_files_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("desktop-layout.json"), br#"{"side_panel_hidden": true}"#).unwrap();
+    assert_eq!(Layout::load(dir.path()).unwrap().text_size, None);
+    Layout { text_size: Some(160), ..Default::default() }.save(dir.path()).unwrap();
+    assert_eq!(Layout::load(dir.path()).unwrap().text_size, Some(160));
 }

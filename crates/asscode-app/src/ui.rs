@@ -315,6 +315,7 @@ pub(crate) fn act_for_test(action: Action) {
 pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) -> Result<()> {
     let backend = Backend::open(store.clone())?;
     let layout = Rc::new(RefCell::new(Layout::load(&store)?));
+    crate::text_size::apply(layout.borrow().text_size.unwrap_or(crate::text_size::DEFAULT));
     let (send, requests) = mpsc::channel();
     let closer = send.clone();
     #[cfg(test)]
@@ -900,6 +901,79 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             }
             glib::Propagation::Stop
         });
+        win.add_controller(keys);
+    }
+    {
+        use crate::text_size;
+        let row = horizontal(10);
+        row.append(&gtk::Label::new(Some("Text size")));
+        let smaller = gtk::Button::with_label("A−");
+        smaller.set_widget_name("text-smaller");
+        smaller.set_tooltip_text(Some("Smaller text (Ctrl −)"));
+        let shown = gtk::Label::new(None);
+        shown.set_widget_name("text-size");
+        shown.set_width_chars(5);
+        let bigger = gtk::Button::with_label("A+");
+        bigger.set_widget_name("text-bigger");
+        bigger.set_tooltip_text(Some("Bigger text (Ctrl +)"));
+        let reset = gtk::Button::with_label("Reset to 100 %");
+        reset.set_widget_name("text-reset");
+        for widget in [smaller.upcast_ref::<gtk::Widget>(), shown.upcast_ref(), bigger.upcast_ref(), reset.upcast_ref()]
+        {
+            row.append(widget);
+        }
+        settings_view.append(&row);
+        settings_view.append(&label(
+            "Makes all of AssCode's text bigger or smaller, on top of your desktop's font. Ctrl + and Ctrl − work \
+             anywhere in the window; Ctrl 0 goes back to 100 %.",
+            "muted",
+        ));
+        let current = Rc::new(std::cell::Cell::new(layout.borrow().text_size.unwrap_or(text_size::DEFAULT)));
+        shown.set_label(&format!("{} %", current.get()));
+        let set = {
+            let layout = layout.clone();
+            let store = store.clone();
+            let notice = notice.clone();
+            let current = current.clone();
+            Rc::new(move |percent: u16| {
+                let percent = text_size::clamp(percent);
+                current.set(percent);
+                text_size::apply(percent);
+                shown.set_label(&format!("{percent} %"));
+                let mut state = layout.borrow_mut();
+                state.text_size = (percent != text_size::DEFAULT).then_some(percent);
+                if let Err(error) = state.save(&store) {
+                    show_notice(&notice, Err(error));
+                }
+            })
+        };
+        let change = |bigger: bool| {
+            let set = set.clone();
+            let current = current.clone();
+            move || set(text_size::step(current.get(), bigger))
+        };
+        let (up, down) = (change(true), change(false));
+        bigger.connect_clicked(move |_| up());
+        smaller.connect_clicked(move |_| down());
+        let back = set.clone();
+        reset.connect_clicked(move |_| back(text_size::DEFAULT));
+        let keys = gtk::ShortcutController::new();
+        keys.set_scope(gtk::ShortcutScope::Global);
+        type Run = Box<dyn Fn()>;
+        let shortcuts: [(&str, Run); 3] = [
+            ("<Control>plus|<Control>equal|<Control>KP_Add", Box::new(change(true))),
+            ("<Control>minus|<Control>KP_Subtract", Box::new(change(false))),
+            ("<Control>0|<Control>KP_0", Box::new(move || set(text_size::DEFAULT))),
+        ];
+        for (trigger, run) in shortcuts {
+            keys.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(trigger),
+                Some(gtk::CallbackAction::new(move |_, _| {
+                    run();
+                    glib::Propagation::Stop
+                })),
+            ));
+        }
         win.add_controller(keys);
     }
     settings_view.append(&label(

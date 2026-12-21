@@ -1734,3 +1734,75 @@ fn local_route_preview() {
     capture_view(&win, &win.child().unwrap(), &proof.join("accounts.png")).unwrap();
     win.close();
 }
+
+#[test]
+#[ignore = "isolated GTK display"]
+fn text_size_controls() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("ASSCODE_TEXT_SIZE_CHILD").is_none() {
+        let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let dir = tmp.path();
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "ui::tests::text_size_controls", "--nocapture"])
+                .env("ASSCODE_TEXT_SIZE_CHILD", "1")
+                .env("ASSCODE_DESKTOP_NO_AUTOSTART", "1")
+                .env("HOME", dir)
+                .env("XDG_CONFIG_HOME", dir.join("config"))
+                .env("XDG_DATA_HOME", dir.join("data"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let settings = gtk::Settings::default().unwrap();
+    let base = settings.gtk_font_name().map(|f| f.to_string()).unwrap_or_default();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let proof = std::env::var_os("ASSCODE_TEXT_SIZE_PROOF").map(std::path::PathBuf::from);
+    let shoot = |name: &str| {
+        if let Some(dir) = &proof {
+            let start = Instant::now();
+            wait_for(|| start.elapsed().as_millis() >= 800);
+            capture_view(&win, &win.child().unwrap(), &dir.join(name)).unwrap();
+        }
+    };
+    let size = || gtk::pango::FontDescription::from_string(&settings.gtk_font_name().unwrap()).size();
+    let shown = widget::<gtk::Label>(&root, "text-size");
+    assert_eq!(shown.text(), "100 %");
+    // The window opens at the desktop's own font: nothing was overridden.
+    assert_eq!(settings.gtk_font_name().map(|f| f.to_string()).unwrap_or_default(), base);
+    shoot("chat-100.png");
+    widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_SETTINGS}")).set_active(true);
+    let bigger = widget::<gtk::Button>(&root, "text-bigger");
+    wait_for(|| bigger.is_mapped());
+    bigger.grab_focus();
+    shoot("settings-100.png");
+    let start = size();
+    for _ in 0..6 {
+        bigger.emit_clicked();
+    }
+    wait_for(|| shown.text() == "160 %");
+    assert_eq!(size(), (f64::from(start) * 1.6).round() as i32, "font grew to 160 %");
+    assert_eq!(crate::layout::Layout::load(&store).unwrap().text_size, Some(160), "saved for the next start");
+    shoot("settings-160.png");
+    widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_CHAT}")).set_active(true);
+    shoot("chat-160.png");
+    widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_SETTINGS}")).set_active(true);
+    widget::<gtk::Button>(&root, "text-smaller").emit_clicked();
+    wait_for(|| shown.text() == "150 %");
+    widget::<gtk::Button>(&root, "text-reset").emit_clicked();
+    wait_for(|| shown.text() == "100 %");
+    assert_eq!(size(), start, "reset returns to the desktop size");
+    assert_eq!(crate::layout::Layout::load(&store).unwrap().text_size, None, "100 % is stored as no override");
+    win.close();
+}

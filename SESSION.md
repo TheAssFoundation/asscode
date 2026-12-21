@@ -247,3 +247,7 @@ CI 50687339334 passed. During staged GTK startup a fresh local-only profile stil
 ## 2026-12-20 · 1.0.24-1 packaging
 
 Source dafa2ef passed CI 50687857268. The codeload tree matched git archive and the recipe verified. Local package SHA-256 6cf99955fe5fbb0f44dc0b8a44806c83783efcdf596fcd5355d5ec7c016131c0. Disposable install, 1.0.23-1 upgrade, removal, four startup profiles, private service payload and widget passed. The packaged CLI passed the real public-path repair and undo with installed weights. Next verify packaging CI, release provenance and the public AUR tree. Owner installs separately.
+
+## 2026-12-21 · Text size (1.0.26-1)
+
+Owner on a 4K TV at 100 % scale found AssCode text too small. Added Settings › Text size (A−/A+ in 10 % steps, 70–300 %, Reset) and Ctrl +/−/0, stored as `text_size` in desktop-layout.json. It scales only this process's `gtk-font-name`. fmt, Clippy -D warnings and 165 workspace tests passed. New GUI test `text_size_controls` passed in a private nested KWin (`target/textsize-proof/run.sh`, `each.sh`), and its 100 %/160 % shots are under target/textsize-proof/. In that nested session `evidence_chooser` failed at `same.is_sensitive()` on both this change and unchanged dedc33a, because there was no ready provider (CI starts tests/fake_ollama.py). All other ignored GUI tests passed. Checkboxes and icons don't scale with text. The attach dialog size is COSMIC's portal (cosmic-files fixed 1024×640), not AssCode.

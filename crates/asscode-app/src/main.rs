@@ -10,6 +10,7 @@ mod memory_ui;
 mod notify;
 mod questions_ui;
 mod sign_in;
+mod text_size;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
