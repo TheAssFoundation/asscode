@@ -1,5 +1,7 @@
 # AssCode
 
+**Version 1.0.26-1** · Arch package `asscode 1.0.26-1` (AUR)
+
 AssCode is a Linux desktop where Claude, Codex and local Ollama models work in your folders through AssCode's own
 governed tools. Bash runs in bubblewrap by default. You can undo edits from file tools and changes applied from
 the sandbox. For work that needs your real desktop, such as launching Unreal, you can enable desktop commands
