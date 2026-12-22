@@ -1,5 +1,23 @@
 # Session
 
+## 2026-12-22 · Meter service renamed to mesmer-meter.service (source only, not released)
+
+**Stage:** committed locally on main, not pushed, no version bump, no package built. Installed AssCode is still 1.0.26-1.
+
+**Why:** the owner wants a name that is not mistaken for a leftover and removed.
+
+**Done**
+- `packaging/asscode-usage-meter.service` → `packaging/mesmer-meter.service` (same command, `Conflicts=` the old name).
+- `METER_SERVICE` in `crates/asscode-providers/src/admission.rs`, the CLI hint, PKGBUILD, README and FILETREE use the new name.
+- `packaging/aur/asscode.install` disables and stops the old name, then enables and restarts the new one.
+- The readings folder stays `$XDG_RUNTIME_DIR/usage-meter/`, so the widget and older AssCode versions keep reading it.
+- Checked: 43 usage-meter tests and the `asscode-providers` tests pass. The install script's upgrade path was not run.
+- This machine: `~/.config/systemd/user/mesmer-meter.service` enabled and running; the old home unit went to the trash and the old
+  name is masked for the user (the 1.0.26 package still ships and globally enables it). Remove the mask after the next release is
+  installed: `systemctl --user unmask asscode-usage-meter.service`.
+
+**Next:** release as 1.0.27 through the usual checks when the owner asks; test the upgrade from 1.0.26 in a disposable root.
+
 **2026-12-21 — AssCode 1.0.25-1, Usage Meter fallback.** At the 5-hour rollover Claude Code's `/usage` report failed to parse; the helper cleared its reading and waited five minutes, so admission refused every Claude job. Admission now falls back to the last good reading (`$XDG_DATA_HOME/asscode/last-claude-limits.json`) for up to 6 hours, only with extra usage confirmed off and every window above the reserve or reset since; a current refusal is never overridden. The helper retries after 60 s and keeps a ChatGPT row with its reason. Live probes: admitted on the real meter and on a simulated ValueError state; refused extra usage on, 2% left and a 7-hour-old reading. Source `98f6b1d` passed CI; the GitHub archive matched git archive (207 files, modes). Clean makepkg --check passed 10 Rust test groups and 43 meter tests; both binaries report 1.0.25-1. Pin `ca75988` passed CI; `finish-release.sh` tagged v1.0.25-1, verified checksum and provenance, and published the AUR package. A stale second `gh` account made `gh auth status` fail; the run used a one-off shim adding `--active`. Next: owner installs (`paru -S asscode`) and reopens AssCode.
 
 **2026-12-20 — Local coding candidate 1.0.24-1.** Added route checks, guard and direct modes, one-send receipts, offline qualification and command verification. Private Ollama 0.40.24 with qwen2.5-coder:7b passed the repair, independent test, review and undo on both paths. Earlier plain-answer contract failure led to a typed job outcome. A guarded run was held while capturing video. The workspace suite, GTK, stub broker, one-send recovery and both real repair paths passed. Next verify the public source archive, upgrade and release.
@@ -215,24 +233,6 @@ The first fixture lacked an editor path. Made path lookup failures explicit and 
 **2026-12-14 — Repeated 180-second timeouts.** Latest project log visible at 03:37 UTC recorded native MCP start at 03:16:59 and stop at 03:19:27, with an assertion during shutdown. No newer startup seen there. Cause of the owner's timeouts remains unknown. Added explicit owner-only `bash scripts/enginewire-check.sh start` mode, with editor-slot and port checks, launch via unreal-run, early exit reporting and per-launch identity verification. `live` remains attach-only. Syntax and offline policy checks passed. Synthetic runner returning 37 and simulated busy editor both produced the expected refusals. No actual editor, provider, qualification or installed change from this session. Next owner runs start when free, keeps the terminal open and checks the reported PID for manual shutdown.
 
 **2026-12-14 — Fab startup.** Owner-launched session logged native MCP startup at 03:39:53 UTC before Fab reported missing persistent auth and failed exchange-code fallback. UE 5.6.1 FabAuthentication.cpp calls LoginUsingExchangeCode with an empty string after a failed persistent login. Fab.Login opens the account portal in a visible editor. Added -DisablePlugins=Fab only to future offscreen start calls, following the project's Hero2 precedent. Syntax, offline preflight and synthetic launcher argument checks passed. No engine, project, login or running session changes. Actual offscreen behavior and interactive login remain unverified.
-
-## 2026-12-22 · Meter service renamed to mesmer-meter.service (source only, not released)
-
-**Stage:** committed locally on main, not pushed, no version bump, no package built. Installed AssCode is still 1.0.26-1.
-
-**Why:** the owner wants a name that is not mistaken for a leftover and removed.
-
-**Done**
-- `packaging/asscode-usage-meter.service` → `packaging/mesmer-meter.service` (same command, `Conflicts=` the old name).
-- `METER_SERVICE` in `crates/asscode-providers/src/admission.rs`, the CLI hint, PKGBUILD, README and FILETREE use the new name.
-- `packaging/aur/asscode.install` disables and stops the old name, then enables and restarts the new one.
-- The readings folder stays `$XDG_RUNTIME_DIR/usage-meter/`, so the widget and older AssCode versions keep reading it.
-- Checked: 43 usage-meter tests and the `asscode-providers` tests pass. The install script's upgrade path was not run.
-- This machine: `~/.config/systemd/user/mesmer-meter.service` enabled and running; the old home unit went to the trash and the old
-  name is masked for the user (the 1.0.26 package still ships and globally enables it). Remove the mask after the next release is
-  installed: `systemctl --user unmask asscode-usage-meter.service`.
-
-**Next:** release as 1.0.27 through the usual checks when the owner asks; test the upgrade from 1.0.26 in a disposable root.
 
 ## 2026-12-19 — 1.0.16 chat delivery
 
