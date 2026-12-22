@@ -59,7 +59,7 @@ asscode/
 │   ├── screenshots/attachments.png # Chat file selection and picture thumbnail
 │   ├── screenshots/decision.png # Opaque decision panel
 │   └── screenshots/native-gtk.png # GTK desktop preview
-├── packaging/                 # aur/ (PKGBUILD, meter setup), launcher .desktop, asscode-usage-meter.service, tarball install.sh
+├── packaging/                 # aur/ (PKGBUILD, meter setup), launcher .desktop, mesmer-meter.service, tarball install.sh
 │   ├── release-notes/v1.0.8-1.md # GitHub release notes for the unified version number
 │   ├── release-notes/v1.0.9-1.md # Settings-only desktop access, RAM builds and opt-in KVM
 │   ├── release-notes/v1.0.10-1.md # Claude usage reporting and job restrictions

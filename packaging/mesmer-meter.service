@@ -1,7 +1,9 @@
 [Unit]
-Description=AssCode Usage Meter: plan limits and system readings for AssCode and the Usage Meter widget
+Description=Mesmer Meter (AssCode Usage Meter): plan limits and system readings for AssCode and the Usage Meter widget
 Documentation=https://github.com/TheAssFoundation/asscode
 After=graphical-session.target
+# Named asscode-usage-meter.service up to AssCode 1.0.26. Only one of them may write the readings.
+Conflicts=asscode-usage-meter.service
 
 [Service]
 Type=simple

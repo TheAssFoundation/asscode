@@ -62,7 +62,7 @@ package() {
     install -dm755 "$pkgdir/usr/share/plasma/plasmoids"
     cp -r usage-meter/package "$pkgdir/usr/share/plasma/plasmoids/local.usagemeter"
     chmod -R u=rwX,go=rX "$pkgdir/usr/share/plasma/plasmoids/local.usagemeter"
-    install -Dm644 packaging/asscode-usage-meter.service "$pkgdir/usr/lib/systemd/user/asscode-usage-meter.service"
+    install -Dm644 packaging/mesmer-meter.service "$pkgdir/usr/lib/systemd/user/mesmer-meter.service"
     install -Dm644 README.md "$pkgdir/usr/share/doc/asscode/README.md"
     cp -r docs "$pkgdir/usr/share/doc/asscode/docs"
     install -Dm644 usage-meter/README.md "$pkgdir/usr/share/doc/asscode/usage-meter/README.md"

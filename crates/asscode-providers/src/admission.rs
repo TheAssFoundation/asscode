@@ -18,7 +18,8 @@ use std::{
 
 const FRESH_SECS: f64 = 15.0 * 60.0;
 /// AssCode's own Usage Meter writer: the helper with plan limits on, started at login (packaging/).
-pub const METER_SERVICE: &str = "asscode-usage-meter.service";
+/// Named `asscode-usage-meter.service` up to 1.0.26; renamed so it is not mistaken for a leftover.
+pub const METER_SERVICE: &str = "mesmer-meter.service";
 
 pub fn meter_state() -> Option<PathBuf> {
     let runtime = env::var_os("XDG_RUNTIME_DIR")?;

@@ -216,6 +216,24 @@ The first fixture lacked an editor path. Made path lookup failures explicit and 
 
 **2026-12-14 — Fab startup.** Owner-launched session logged native MCP startup at 03:39:53 UTC before Fab reported missing persistent auth and failed exchange-code fallback. UE 5.6.1 FabAuthentication.cpp calls LoginUsingExchangeCode with an empty string after a failed persistent login. Fab.Login opens the account portal in a visible editor. Added -DisablePlugins=Fab only to future offscreen start calls, following the project's Hero2 precedent. Syntax, offline preflight and synthetic launcher argument checks passed. No engine, project, login or running session changes. Actual offscreen behavior and interactive login remain unverified.
 
+## 2026-12-22 · Meter service renamed to mesmer-meter.service (source only, not released)
+
+**Stage:** committed locally on main, not pushed, no version bump, no package built. Installed AssCode is still 1.0.26-1.
+
+**Why:** the owner wants a name that is not mistaken for a leftover and removed.
+
+**Done**
+- `packaging/asscode-usage-meter.service` → `packaging/mesmer-meter.service` (same command, `Conflicts=` the old name).
+- `METER_SERVICE` in `crates/asscode-providers/src/admission.rs`, the CLI hint, PKGBUILD, README and FILETREE use the new name.
+- `packaging/aur/asscode.install` disables and stops the old name, then enables and restarts the new one.
+- The readings folder stays `$XDG_RUNTIME_DIR/usage-meter/`, so the widget and older AssCode versions keep reading it.
+- Checked: 43 usage-meter tests and the `asscode-providers` tests pass. The install script's upgrade path was not run.
+- This machine: `~/.config/systemd/user/mesmer-meter.service` enabled and running; the old home unit went to the trash and the old
+  name is masked for the user (the 1.0.26 package still ships and globally enables it). Remove the mask after the next release is
+  installed: `systemctl --user unmask asscode-usage-meter.service`.
+
+**Next:** release as 1.0.27 through the usual checks when the owner asks; test the upgrade from 1.0.26 in a disposable root.
+
 ## 2026-12-19 — 1.0.16 chat delivery
 
 Busy chat accepts text and attachments. A test exposed a duplicate turn while an item was in flight. Separating waiting and sending files fixed it. Workspace tests, clippy, GTK operator, draft restart and light/dark checks passed in isolation. Provider delivery was simulated. Check the release package and live use after installation.

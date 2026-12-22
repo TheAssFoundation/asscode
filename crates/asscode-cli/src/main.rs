@@ -449,7 +449,7 @@ fn qualify(
                 usable.push(name.to_string());
             } else if let Some(error) = cli["error"].as_str() {
                 let error = if error.contains("plan admission refused") {
-                    "not checked: no plan-limit reading, so nothing was sent (start asscode-usage-meter.service)"
+                    "not checked: no plan-limit reading, so nothing was sent (start mesmer-meter.service)"
                 } else {
                     error
                 };
