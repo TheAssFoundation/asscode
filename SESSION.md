@@ -1,8 +1,8 @@
 # Session
 
-## 2026-12-22 · Meter service renamed to mesmer-meter.service (source only, not released)
+## 2026-12-22 · 1.0.27-1: meter service renamed to mesmer-meter.service
 
-**Stage:** committed locally on main, not pushed, no version bump, no package built. Installed AssCode is still 1.0.26-1.
+**Stage:** released as 1.0.27-1 on the owner's request (GitHub and AUR; see the release commits). The owner installs it.
 
 **Why:** the owner wants a name that is not mistaken for a leftover and removed.
 
@@ -16,7 +16,7 @@
   name is masked for the user (the 1.0.26 package still ships and globally enables it). Remove the mask after the next release is
   installed: `systemctl --user unmask asscode-usage-meter.service`.
 
-**Next:** release as 1.0.27 through the usual checks when the owner asks; test the upgrade from 1.0.26 in a disposable root.
+**Next:** the install script was checked with stub systemctl and runuser only; a real upgrade from 1.0.26 is the owner's install.
 
 **2026-12-21 — AssCode 1.0.25-1, Usage Meter fallback.** At the 5-hour rollover Claude Code's `/usage` report failed to parse; the helper cleared its reading and waited five minutes, so admission refused every Claude job. Admission now falls back to the last good reading (`$XDG_DATA_HOME/asscode/last-claude-limits.json`) for up to 6 hours, only with extra usage confirmed off and every window above the reserve or reset since; a current refusal is never overridden. The helper retries after 60 s and keeps a ChatGPT row with its reason. Live probes: admitted on the real meter and on a simulated ValueError state; refused extra usage on, 2% left and a 7-hour-old reading. Source `98f6b1d` passed CI; the GitHub archive matched git archive (207 files, modes). Clean makepkg --check passed 10 Rust test groups and 43 meter tests; both binaries report 1.0.25-1. Pin `ca75988` passed CI; `finish-release.sh` tagged v1.0.25-1, verified checksum and provenance, and published the AUR package. A stale second `gh` account made `gh auth status` fail; the run used a one-off shim adding `--active`. Next: owner installs (`paru -S asscode`) and reopens AssCode.
 
