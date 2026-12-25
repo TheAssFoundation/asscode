@@ -21,7 +21,7 @@ the owner decides that something is done. Pictures and the clip: `dist/ui-round/
 | AC-0 | Go through older session notes and chats and add what is still open | `SESSION.md`, `PROGRESS.md` and every chat message in the store that names AssCode were read. Result: AC-9 to AC-13. Chats from other apps were only searched, so this is not proof that nothing else exists |
 | AC-1 | All tool calls of a chat under one collapsible tree at the top, none inside the conversation | Window test, pictures old and new, clip |
 | AC-2 | Message box resizable by hand, grows by itself to half the height, then scrolls | Window test (sizes measured, also after a restart), pictures, clip |
-| AC-3 | Plan meters only for providers that are signed in | Window test with one, two and no providers |
+| AC-3 | Plan meters only for providers that are signed in | Test of the filter with one, two and no signed-in providers, and the pictures (Claude and ChatGPT signed in) |
 | AC-4 | The chat title is renewed now and then to match the topic | With the first answer, then every third message. Real Haiku requests gave "Fix tiled window shadows and widgets" and "Video wallpaper pausing when windows cover it" |
 | AC-5 | Handoff "AssCode memory launch hardening", items 1 to 5 | See below |
 | AC-6 | Scrolling up during an answer stays put (fault in 1.0.29-1, found after installing it) | Window test 60 of 60 runs; an earlier attempt at the fix failed 1 of 30 |
