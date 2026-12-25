@@ -2,7 +2,7 @@
 
 ## 2026-12-24 · 1.0.28-1 prepared: Claude launch failed with "Argument list too long" (os error 7)
 
-**Stage:** 1.0.28-1 prepared on branch `fix/claude-rules-file`; not pushed, published or installed. The AUR pin still names 1.0.27-1.
+**Stage:** 1.0.28-1, released on the owner's request (GitHub and AUR; see the release commits).
 
 **Cause:** all rules went to Claude in one `--append-system-prompt` argument. Linux takes at most 131,071 bytes in one. On this
 machine the memory notes (96,786 bytes of text) and the global AGENTS.md (28,752) alone came to 125,538.
@@ -16,7 +16,10 @@ pass (`/tmp/opencode` had to be created first). A live Haiku test with rules ove
 **Timeline:** the global AGENTS.md grew from 20,508 to 28,752 bytes between 12-23 23:43 and 12-24 02:42 and still worked. Notes added
 between 09:57 and 11:13 crossed the limit.
 
-**Next:** push the source commit, pin it in `packaging/aur`, run the clean package check, then release. After installing, run `asscode qualify`, retry the failed chat. Memory notes have no total size limit.
+**Next:** after installing, run `asscode qualify`, retry the failed chat.
+
+**Memory cap (owner's request):** models get the newest 32 KiB of notes per workspace (at most 200), first in, first out. Saving a
+note moves older ones to `memory/<id>.archive.jsonl`; reading changes nothing.
 
 ## 2026-12-22 · 1.0.27-1: meter service renamed to mesmer-meter.service
 

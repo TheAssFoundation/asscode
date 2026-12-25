@@ -42,7 +42,7 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
     inner.append(&label("Memory notes", "detail-title"));
     inner.append(&label(
         "Short facts and decisions models saved with the remember tool, or that you added. Every later chat and job in that \
-         workspace gets them. Edit or delete anything that is wrong or out of date.",
+         workspace gets the newest 32 KiB; older notes make room and move to an archive file. Edit or delete anything that is wrong or out of date.",
         "muted",
     ));
     let workspaces = gtk::StringList::new(&[]);

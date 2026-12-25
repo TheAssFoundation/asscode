@@ -202,7 +202,8 @@ instructions: yours for all of AssCode (Settings → *Instructions for every
 model*, saved as `~/.config/asscode/AGENTS.md`), then the workspace's own
 `AGENTS.md` and `CLAUDE.md` (unless protected), then the workspace's memory
 notes. Models save notes with the `remember` tool; the **Memory** page lists
-them per workspace to edit, delete or add your own. With *Keep SESSION.md and
+them per workspace to edit, delete or add your own. The newest 32 KiB are
+kept; the oldest notes make room and move to an archive file. With *Keep SESSION.md and
 FILETREE.md up to date* on, models with tools maintain those two files.
 Models can look at pictures (renders, screenshots) with `view_image`. Long
 commands (renders, bakes, builds) can run as background jobs that keep going

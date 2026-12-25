@@ -2087,20 +2087,10 @@ mod launch_tests {
     }
 
     #[test]
-    fn claude_starts_with_a_full_workspace_memory() {
+    fn claude_starts_with_rules_larger_than_one_argument() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let (ws, store) = (root.join("repo"), root.join("store"));
-        fs::create_dir_all(&ws).unwrap();
-        fs::create_dir_all(&store).unwrap();
-        for index in 0..150 {
-            asscode_store::memory::add(&store, &ws, &format!("{index} {}", "n".repeat(900)), "model").unwrap();
-        }
-        let policy = root.join("policy.toml");
-        fs::write(&policy, format!("version = 1\nworkspace = {ws:?}\nprotected = []\n[commands]\n")).unwrap();
-        let given = instructions_with(None, Some(&ToolAccess { policy, store }), &[]);
-        let rules = format!("{TOOL_RULES}{}", given.text);
-        assert!(rules.len() > 128 * 1024, "larger than one Linux argument may be");
+        let rules = "r".repeat(200 * 1024);
         let file = root.join("claude-rules.txt");
         write_private(&file, rules.as_bytes()).unwrap();
         let args = claude_args(&file, None, None, &[]);
