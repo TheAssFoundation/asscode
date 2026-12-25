@@ -2,15 +2,44 @@
 
 Every owner request for AssCode, with its acceptance criteria and evidence. Statuses: Pending, In Progress, Blocked,
 Implemented but Unverified, Verified, Owner Deferred, Owner Cancelled. "Verified" means checked against the criteria; only
-the owner decides that something is done. Work before 2026-12-25 is recorded in `SESSION.md` and `PROGRESS.md`; those older
-requests have not been audited into this file yet (see AC-0).
+the owner decides that something is done. Pictures and the clip: `dist/ui-round/review.html` (local, not in git).
 
-| Id | Requested | Requirement | Status |
-|---|---|---|---|
-| AC-0 | 2026-12-25 | Go through the older session notes and add what is still open here | Pending |
-| AC-1 | 2026-12-25 | All tool calls of a chat under one collapsible tree at the top of the chat page, none inside the conversation | In Progress |
-| AC-2 | 2026-12-25 | The message box can be made bigger or smaller by hand and grows by itself to half the height, then scrolls | In Progress |
-| AC-3 | 2026-12-25 | Plan meters only for providers that are signed in | In Progress |
-| AC-4 | 2026-12-25 | The chat title is renewed now and then to match the current topic | In Progress |
-| AC-5 | 2026-12-25 | Handoff "AssCode memory launch hardening", items 1 to 5 | In Progress |
+## Open
 
+| Id | Requested | Requirement | Status | What remains |
+|---|---|---|---|---|
+| AC-9 | 2026-12-22 | `scripts/finish-release.sh` stopped with "AUR has changed" when the source commit itself had raised the version | Implemented but Unverified | Compares AUR with the last published release now; that value equals the live AUR tree (46ae03e1, read only). The whole script runs at the next release |
+| AC-10 | 2026-12-17 | Owner rule: a failure and friction ledger kept by the supervisor, not by models | Pending | Tool calls and their results are stored per chat; nothing collects failures across chats |
+| AC-11 | 2026-12-25 | Owner rule: the supervisor compares a "finished" claim with the project's `BACKLOG.md` | Pending | Needs a design: which file, and what happens to a chat that stops early |
+| AC-12 | 2026-12-14 | EngineWire (Unreal) through AssCode, live | Implemented but Unverified | Works with a stand-in server; no recorded run with a live editor |
+| AC-13 | 2026-12-16 | A model can speak to the owner (`tell_owner` with sound) | Implemented but Unverified | The popup is tested; nobody has recorded hearing it |
+
+## Verified on 2026-12-25 (installed as 1.0.30-1), awaiting the owner's verdict
+
+| Id | Requirement | Evidence |
+|---|---|---|
+| AC-0 | Go through older session notes and chats and add what is still open | `SESSION.md`, `PROGRESS.md` and every chat message in the store that names AssCode were read. Result: AC-9 to AC-13. Chats from other apps were only searched, so this is not proof that nothing else exists |
+| AC-1 | All tool calls of a chat under one collapsible tree at the top, none inside the conversation | Window test, pictures old and new, clip |
+| AC-2 | Message box resizable by hand, grows by itself to half the height, then scrolls | Window test (sizes measured, also after a restart), pictures, clip |
+| AC-3 | Plan meters only for providers that are signed in | Window test with one, two and no providers |
+| AC-4 | The chat title is renewed now and then to match the topic | With the first answer, then every third message. Real Haiku requests gave "Fix tiled window shadows and widgets" and "Video wallpaper pausing when windows cover it" |
+| AC-5 | Handoff "AssCode memory launch hardening", items 1 to 5 | See below |
+| AC-6 | Scrolling up during an answer stays put (fault in 1.0.29-1, found after installing it) | Window test 60 of 60 runs; an earlier attempt at the fix failed 1 of 30 |
+| AC-7 | The review-chooser test read this computer's plan meter and failed when a plan was used up | The test has its own runtime folder now |
+| AC-8 | Open chats keep working after AssCode is updated | Found when a background job failed after the 1.0.29 install. Test replaces a running program; and the installed build, replaced under its open window, answered a real message |
+
+### AC-5: "Argument list too long (os error 7)"
+
+**Root cause.** All rules and memory notes went to Claude in one `--append-system-prompt` argument. Linux allows 131,072 bytes
+in one argument, including its closing NUL. The notes had grown until rules and notes together passed that.
+
+| Item | Done |
+|---|---|
+| 1. Memory out of the command line | Claude reads it from a private file by path (since 1.0.28-1), Codex and local models on stdin or over HTTP |
+| 2. Cap by bytes if it stays in argv | Does not apply: it is no longer there. Models still get at most 32 KiB of notes, counted in bytes |
+| 3. Measure before every start | `asscode-sandbox/src/spawn.rs`: names the argument or variable and its size, never its contents, and starts nothing |
+| 4. Pinned notes | Pin on the Memory page or `remember` with `pin`; up to 16 KiB; never moved out. The archive brings older notes back |
+| 5. Tests | `claude_launches_with_a_300_kib_memory`, `claude_launches_with_one_200_kib_note`, `a_pinned_note_survives_eviction_and_an_archived_one_comes_back`, `an_oversized_argument_is_named_instead_of_os_error_7`: all pass |
+
+The earlier brief on the same fault also asked for prompts over 128 KiB and 2 MiB with repeats:
+`long_prompts_arrive_whole_every_time` sends 129 KiB, 2 MiB and 5 MiB three times each and compares every byte.

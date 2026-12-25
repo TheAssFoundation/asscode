@@ -13,12 +13,16 @@ tag="v$version"
 [[ -s packaging/release-notes/$tag.md ]] || die "Missing notes for $tag."
 source_commit=$(sed -n 's/^_commit=//p' packaging/aur/PKGBUILD)
 [[ $(git rev-parse HEAD^) == "$source_commit" ]] || die 'Use a checkout with the reviewed source as the parent (depth >= 2).'
-export ASSCODE_AUR_BASE_TREE
-ASSCODE_AUR_BASE_TREE=$(git rev-parse HEAD^:packaging/aur)
 [[ -f "${AUR_KEY:-$HOME/.ssh/aur}" ]] || die 'Set AUR_KEY to your local maintainer key or use ~/.ssh/aur.'
 gh auth status --hostname github.com --active >/dev/null
 gh attestation verify --help | grep -q -- '--source-digest' || die 'Update github-cli to verify the release commit.'
 api() { gh api --hostname github.com "repos/$repo/$1" "${@:2}"; }
+# AUR must still hold the recipe of the last published release. The source commit's own copy already has the new version.
+previous=$(api releases --jq ".[] | select(.draft | not) | .tag_name | select(. != \"$tag\")" | head -n1)
+[[ -n $previous ]] || die 'No earlier release found to compare AUR with.'
+export ASSCODE_AUR_BASE_TREE
+ASSCODE_AUR_BASE_TREE=$(api "contents/packaging?ref=$previous" --jq '.[] | select(.name == "aur") | .sha')
+[[ $ASSCODE_AUR_BASE_TREE =~ ^[0-9a-f]{40}$ ]] || die "Cannot read the recipe of $previous."
 current() {
     [[ $(api commits/main --jq .sha) == "$head" ]] || die 'GitHub main differs from the approved commit.'
 }

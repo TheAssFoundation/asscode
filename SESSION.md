@@ -1,5 +1,28 @@
 # Session
 
+## 2026-12-25 · 1.0.30-1 installed: readable chats, a message box with room, pinned notes, safe program starts
+
+**Stage:** 1.0.30-1 is installed on this machine. Local commits only; nothing pushed, no release, AUR pin not set.
+
+**Done:** all tool calls in one tree at the top of the chat (`chat_ui/tool_tree.rs`), growing and draggable message box
+(`chat_ui/composer.rs`), titles that follow the topic (`core/chat/title.rs`), meters for signed-in providers only, pinned notes
+and an archive on the Memory page, every program start measured (`sandbox/spawn.rs`). Details and evidence: `BACKLOG.md`.
+
+**Root cause of "Argument list too long":** rules and memory notes together in one `--append-system-prompt` argument, over
+Linux's 131,072 bytes. A file by path since 1.0.28-1; now also a measurement before every start.
+
+**Found on the way, fixed in 1.0.30-1:**
+- 1.0.29-1 could pull a reader to the end while an answer arrived. GTK reports `page-size` with every layout and also moves the
+  view itself while it lays out text, so neither may be read as the owner's doing. Wheel and scrollbar are counted instead.
+- After an update `/proc/self/exe` ends in " (deleted)": open chats could not start background jobs or messages.
+  `spawn::this_program()` uses the updated file. Chats that were opened with 1.0.29 or older still need one restart of AssCode.
+- `finish-release.sh` compared AUR with the source commit's own recipe; now with the last published release.
+
+**Results:** fmt and Clippy clean, 182 workspace tests, 0 failed; each window test passes in its own process (GTK starts in one
+thread per process); the main window test 60 of 60; package build and its tests; `pacman -Qkk` 0 altered; meter service untouched.
+
+**Next:** the owner's verdict. Then, on the owner's word, push and release. Open: AC-10 and AC-11 in `BACKLOG.md`.
+
 ## 2026-12-24 · 1.0.28-1 prepared: Claude launch failed with "Argument list too long" (os error 7)
 
 **Stage:** 1.0.28-1, released on the owner's request (GitHub and AUR; see the release commits).

@@ -2197,6 +2197,23 @@ mod launch_tests {
         assert!(size > 200 * 1024 && seen.contains("- BIG xxx") && seen.contains("[cut: this note is longer"));
     }
 
+    /// Both cloud CLIs are started this way and read the prompt on stdin. The program answers while it still reads.
+    #[test]
+    fn long_prompts_arrive_whole_every_time() {
+        let dir = tempfile::tempdir().unwrap();
+        for size in [129 * 1024, 2 * 1024 * 1024 + 1, 5 * 1024 * 1024] {
+            let prompt: String =
+                (0..).flat_map(|n: u32| format!("{n} ").into_bytes()).take(size).map(char::from).collect();
+            for _ in 0..3 {
+                let mut child = process::spawn_streaming(Path::new("/usr/bin/cat"), &[], dir.path(), &prompt).unwrap();
+                let mut seen = String::new();
+                std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut seen).unwrap();
+                process::finish(child, "cat").unwrap();
+                assert!(seen == prompt, "{size} bytes sent, {} arrived", seen.len());
+            }
+        }
+    }
+
     #[test]
     fn an_oversized_argument_is_named_instead_of_os_error_7() {
         let dir = tempfile::tempdir().unwrap();
