@@ -3,8 +3,22 @@
 use std::{
     ffi::OsStr,
     fmt, io,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
     process::{Child, Command},
 };
+
+/// This program's file, to start it again. After an update Linux reports the replaced file as "/usr/bin/asscode
+/// (deleted)", which cannot be started: then it is the updated program at the same path.
+pub fn this_program() -> io::Result<PathBuf> {
+    std::env::current_exe().map(|exe| in_place(&exe))
+}
+
+fn in_place(exe: &Path) -> PathBuf {
+    let updated = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)");
+    let updated = updated.map(|path| PathBuf::from(std::ffi::OsString::from_vec(path.to_vec())));
+    updated.filter(|path| !exe.exists() && path.is_file()).unwrap_or_else(|| exe.to_path_buf())
+}
 
 /// The most one argument or one `NAME=value` may take, with its closing NUL (MAX_ARG_STRLEN: 32 pages of 4 KiB).
 pub const ONE_LIMIT: usize = 131_072;
@@ -76,6 +90,28 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of `sleep` is replaced while it runs, as an update does.
+    #[test]
+    fn a_program_replaced_by_an_update_can_be_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program");
+        std::fs::copy("/usr/bin/sleep", &program).unwrap();
+        let mut running = Command::new(&program).arg("30").spawn().unwrap();
+        std::fs::copy("/usr/bin/true", dir.path().join("new")).unwrap();
+        std::fs::rename(dir.path().join("new"), &program).unwrap();
+        let reported = std::fs::read_link(format!("/proc/{}/exe", running.id())).unwrap();
+        running.kill().unwrap();
+        running.wait().unwrap();
+        assert!(Command::new(&reported).status().is_err(), "{reported:?}");
+        assert_eq!(in_place(&reported), program);
+        assert!(Command::new(in_place(&reported)).status().unwrap().success());
+        // Nothing at that path any more, or a file that really has that name: left as it is.
+        assert_eq!(in_place(Path::new("/nowhere/x (deleted)")), Path::new("/nowhere/x (deleted)"));
+        let odd = dir.path().join("program (deleted)");
+        std::fs::write(&odd, "").unwrap();
+        assert_eq!(in_place(&odd), odd);
+    }
 
     #[test]
     fn an_oversized_argument_or_variable_is_named_and_nothing_starts() {

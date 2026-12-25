@@ -98,7 +98,7 @@ pub fn running(store: &Path) -> Vec<String> {
 
 /// Start the detached runner for a job folder (its own session and process group; nothing tied to this process).
 pub fn launch(dir: &Path) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = asscode_sandbox::spawn::this_program()?;
     let mut command = Command::new(exe);
     command.arg("_bash-job").arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     unsafe {

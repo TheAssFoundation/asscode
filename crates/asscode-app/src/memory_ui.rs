@@ -78,7 +78,8 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
     pick.set_hexpand(true);
     row.append(&pick);
     inner.append(&row);
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+    // A plain box: nothing here is chosen by clicking a row, and themes paint a list row under the pointer.
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
     list.set_widget_name("memory-notes");
     let scroll =
         gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();

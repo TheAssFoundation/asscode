@@ -544,7 +544,12 @@ pub fn build(
     follow.set_widget_name("chat-follow");
     let transcript = gtk::ScrolledWindow::builder().child(&view).vexpand(true).hexpand(true).build();
     inner.append(&transcript);
-    stay_at_the_end(&transcript);
+    let scrolled = scrolls_by_hand(&transcript);
+    let answering = Rc::new(std::cell::Cell::new(false));
+    {
+        let (answering, follow) = (Rc::clone(&answering), follow.clone());
+        stay_at_the_end(&transcript, &scrolled, move || answering.get() && follow.is_active());
+    }
 
     let input = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -1338,6 +1343,7 @@ pub fn build(
                 composer.fit();
             }
             let busy = chat.as_ref().is_some_and(|chat| chat::running(&store, &chat.id).is_some());
+            answering.set(busy);
             let undoable = chat.as_ref().map_or(0, |chat| chat::undoable(&store, &chat.id));
             send.set_sensitive(active.is_some());
             send.set_label(if busy { "Send correction" } else { "Send" });
@@ -1439,12 +1445,17 @@ pub fn build(
                 // GTK recalculates wrapped line heights during layout, after idle callbacks.
                 let frames = std::cell::Cell::new(0);
                 let previous = std::cell::Cell::new(-1.);
+                let (hand, touched, follow) = (scrolled.clone(), scrolled.get(), follow.clone());
                 view.add_tick_callback(move |_, _| {
                     frames.set(frames.get() + 1);
                     if frames.get() == 1 {
                         return glib::ControlFlow::Continue;
                     }
                     let limit = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                    // The owner scrolled or switched following off meanwhile: that counts.
+                    if hand.get() != touched || (bottom && !done && !follow.is_active()) {
+                        return glib::ControlFlow::Break;
+                    }
                     if previous.replace(limit) != limit {
                         adjustment.set_value(if bottom { limit } else { position.min(limit) });
                     }
@@ -1509,30 +1520,93 @@ pub fn build(
     ChatPage { root, open, refresh_providers, follow, composer }
 }
 
-/// A conversation read at its end stays there when the message box or the tool tree takes room from it.
-fn stay_at_the_end(transcript: &gtk::ScrolledWindow) {
-    let at_end = Rc::new(std::cell::Cell::new(true));
-    let look = {
-        let at_end = Rc::clone(&at_end);
-        move |place: &gtk::Adjustment| at_end.set(place.value() + place.page_size() >= place.upper() - 2.)
-    };
-    let place = transcript.vadjustment();
-    place.connect_value_changed(look.clone());
-    place.connect_upper_notify(look);
-    let weak = transcript.downgrade();
-    place.connect_page_size_notify(move |_| {
-        let Some(transcript) = weak.upgrade().filter(|_| at_end.get()) else { return };
-        // Not during the layout that changed the size.
-        glib::idle_add_local_once(move || {
-            let place = transcript.vadjustment();
-            place.set_value(place.upper() - place.page_size());
+type Scrolled = Rc<std::cell::Cell<u64>>;
+
+/// Counts the owner's own scrolling (wheel, touchpad, scrollbar), so that nothing moves the view under their hand.
+fn scrolls_by_hand(transcript: &gtk::ScrolledWindow) -> Scrolled {
+    let count = Rc::new(std::cell::Cell::new(0));
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let hand = Rc::clone(&count);
+    wheel.connect_scroll(move |_, _, _| {
+        hand.set(hand.get() + 1);
+        glib::Propagation::Proceed
+    });
+    transcript.add_controller(wheel);
+    if let Ok(bar) = transcript.vscrollbar().downcast::<gtk::Scrollbar>()
+        && let Some(range) = bar.first_child().and_downcast::<gtk::Range>()
+    {
+        let hand = Rc::clone(&count);
+        range.connect_change_value(move |_, _, _| {
+            hand.set(hand.get() + 1);
+            glib::Propagation::Proceed
         });
+    }
+    count
+}
+
+/// A conversation read at its end stays there when the message box or the tool tree takes room from it and, while an
+/// answer is followed, also when text arrives or GTK corrects its line heights later. Scrolling away ends it.
+fn stay_at_the_end(transcript: &gtk::ScrolledWindow, scrolled: &Scrolled, followed: impl Fn() -> bool + 'static) {
+    use std::cell::Cell;
+    struct End {
+        transcript: glib::WeakRef<gtk::ScrolledWindow>,
+        reached: Cell<bool>,
+        room: Cell<f64>,
+        seen: Cell<u64>,
+        scrolled: Scrolled,
+    }
+    impl End {
+        fn is_here(place: &gtk::Adjustment) -> bool {
+            place.value() + place.page_size() >= place.upper() - 2.
+        }
+        /// After the layout that is going on now, unless the owner scrolls first.
+        fn go(&self) {
+            let (transcript, hand, touched) = (self.transcript.clone(), self.scrolled.clone(), self.scrolled.get());
+            glib::idle_add_local_once(move || {
+                if let Some(place) = transcript.upgrade().map(|transcript| transcript.vadjustment())
+                    && hand.get() == touched
+                {
+                    place.set_value(place.upper() - place.page_size());
+                }
+            });
+        }
+    }
+    let place = transcript.vadjustment();
+    let end = Rc::new(End {
+        transcript: transcript.downgrade(),
+        reached: Cell::new(true),
+        room: Cell::new(0.),
+        seen: Cell::new(0),
+        scrolled: scrolled.clone(),
+    });
+    let followed = Rc::new(followed);
+    let (state, follows) = (Rc::clone(&end), Rc::clone(&followed));
+    place.connect_value_changed(move |place| {
+        let by_hand = state.seen.replace(state.scrolled.get()) != state.scrolled.get();
+        // GTK moves the view itself while it lays out new text: that is not leaving the end.
+        if End::is_here(place) || by_hand || !follows() {
+            state.reached.set(End::is_here(place));
+        }
+    });
+    place.connect_changed(move |place| {
+        // GTK reports a change of size with every layout, also when it is the same.
+        let resized = end.room.replace(place.page_size()) != place.page_size();
+        if End::is_here(place) {
+            end.reached.set(true);
+        } else if end.reached.get() && (resized || followed()) {
+            end.go();
+        } else {
+            end.reached.set(false);
+        }
     });
 }
 
 fn spawn_worker(store: &Path, id: &str, turn: u32) -> anyhow::Result<Child> {
     // Tests run from the test harness, so they name the desktop binary that serves turns.
-    let exe = std::env::var_os("ASSCODE_CHAT_WORKER").map(PathBuf::from).map_or_else(std::env::current_exe, Ok);
+    let exe = std::env::var_os("ASSCODE_CHAT_WORKER")
+        .map(PathBuf::from)
+        .map_or_else(asscode_sandbox::spawn::this_program, Ok);
     exe.map_err(anyhow::Error::from).and_then(|exe| {
         Command::new(exe)
             .arg("--chat-turn")

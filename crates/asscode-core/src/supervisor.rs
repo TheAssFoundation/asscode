@@ -333,7 +333,7 @@ impl Worker {
         let mut command;
         match claim.step.clone() {
             Step::Fixture { millis, outcome } => {
-                command = Command::new(env::current_exe()?);
+                command = Command::new(asscode_sandbox::spawn::this_program()?);
                 command.args([
                     "_fixture",
                     &millis.to_string(),
@@ -394,7 +394,7 @@ impl Worker {
                 if !claim.feedback.is_empty() {
                     write_new(&attempt.join("feedback.txt"), claim.feedback.join("\n").as_bytes())?;
                 }
-                command = Command::new(env::current_exe()?);
+                command = Command::new(asscode_sandbox::spawn::this_program()?);
                 command.arg("_provider").arg(&attempt).arg(serde_json::to_string(&claim.step)?);
                 artifact = Some(attempt.join("result.json"));
                 timeout = Duration::from_secs(timeout_secs);

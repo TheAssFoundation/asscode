@@ -393,7 +393,7 @@ impl Backend {
                 // Tests run from the test harness, so they name the desktop binary that serves as supervisor.
                 let exe = std::env::var_os("ASSCODE_SUPERVISOR_EXE")
                     .map(PathBuf::from)
-                    .map_or_else(std::env::current_exe, Ok)?;
+                    .map_or_else(asscode_sandbox::spawn::this_program, Ok)?;
                 self.service = Some(
                     Command::new(exe)
                         .arg("--supervise")
