@@ -1665,6 +1665,8 @@ fn evidence_chooser() {
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "ui::tests::evidence_chooser", "--nocapture"])
                 .env("ASSCODE_REVIEW_CHILD", "1")
+                // Not this computer's plan readings: a plan that is used up disables its button.
+                .env("XDG_RUNTIME_DIR", dir)
                 .env("ASSCODE_CHAT_WORKER", dir.join("test-worker"))
                 .env("ASSCODE_DESKTOP_NO_AUTOSTART", "1")
                 .env("PATH", format!("{}:/usr/bin", dir.display()))
