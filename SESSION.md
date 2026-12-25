@@ -19,7 +19,7 @@ Linux's 131,072 bytes. A file by path since 1.0.28-1; now also a measurement bef
 - `finish-release.sh` compared AUR with the source commit's own recipe; now with the last published release.
 
 **Results:** fmt and Clippy clean, 182 workspace tests, 0 failed; each window test passes in its own process (GTK starts in one
-thread per process); the main window test 60 of 60; package build and its tests; `pacman -Qkk` 0 altered; meter service untouched.
+thread per process); the main window test 61 of 61; package build and its tests; `pacman -Qkk` 0 altered; meter service untouched.
 
 **Next:** the owner's verdict. Then, on the owner's word, push and release. Open: AC-10 and AC-11 in `BACKLOG.md`.
 
