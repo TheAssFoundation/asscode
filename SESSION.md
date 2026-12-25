@@ -1,5 +1,20 @@
 # Session
 
+## 2026-12-24 · Claude launch failed with "Argument list too long" (os error 7)
+
+**Stage:** fixed on branch `fix/claude-rules-file`; not released or installed.
+
+**Cause:** all rules went to Claude in one `--append-system-prompt` argument. Linux takes at most 131,071 bytes in one. On this
+machine the memory notes (96,786 bytes of text) and the global AGENTS.md (28,752) alone came to 125,538.
+
+**Done:** `claude()` writes the rules to a private file per run (`claude-rules.txt`, 0600, removed afterwards) and passes
+`--append-system-prompt-file`. Codex already gets its rules on stdin.
+
+**Checked:** the new regression test failed with os error 7 before the fix and passes after. fmt, Clippy and the workspace suite
+pass (`/tmp/opencode` had to be created first). A live Haiku test with rules over 128 KiB passed on a first turn and a resume.
+
+**Next:** release or install, run `asscode qualify`, retry the failed chat. Memory notes have no total size limit.
+
 ## 2026-12-22 · 1.0.27-1: meter service renamed to mesmer-meter.service
 
 **Stage:** released as 1.0.27-1 on the owner's request (GitHub and AUR; see the release commits). The owner installs it.

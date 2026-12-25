@@ -15,7 +15,7 @@ user's shell is never inherited), in an empty private working directory, with a 
 ## Honest answers
 
 The CLIs' own tools are off. Jobs with tools get the qualified roster for their provider and build, plus any owner-enabled external tools. Jobs without tools get standing rules
-(`JOB_RULES`, passed to Claude with `--append-system-prompt`, prepended for Codex and Ollama): no tools, no imitation
+(`JOB_RULES`, passed to Claude in a private file with `--append-system-prompt-file`, prepended for Codex and Ollama): no tools, no imitation
 tool calls, no facts about files or systems that are not in the given text ("to verify" instead), and a short
 **Summary** first. A model that still writes imitation tool calls is stopped after three; an answer containing any is
 flagged in the task view, because its "findings" are invented. Found 2026-12-12: an untold Claude invented a whole

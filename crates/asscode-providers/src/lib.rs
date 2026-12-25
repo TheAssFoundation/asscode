@@ -1244,7 +1244,8 @@ fn enforce_builtins_off(observed: &Observed, provider: Provider, mcp: Option<&Mc
     Ok(())
 }
 
-pub fn claude_args(rules: &str, model: Option<&str>, mcp_config: Option<&Path>, tools: &[String]) -> Vec<String> {
+/// The rules go in a file: Linux takes at most 128 KiB in one argument, and memory notes and instructions can be larger.
+pub fn claude_args(rules: &Path, model: Option<&str>, mcp_config: Option<&Path>, tools: &[String]) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -1257,11 +1258,11 @@ pub fn claude_args(rules: &str, model: Option<&str>, mcp_config: Option<&Path>, 
         "--setting-sources",
         "",
         "--no-session-persistence",
-        "--append-system-prompt",
-        rules,
+        "--append-system-prompt-file",
     ]
     .map(String::from)
     .into();
+    args.push(rules.display().to_string());
     if let Some(config) = mcp_config {
         args.push("--mcp-config".into());
         args.push(config.display().to_string());
@@ -1321,7 +1322,12 @@ pub fn claude(
                 .collect()
         })
         .unwrap_or_default();
-    let mut args = claude_args(rules, model, mcp_config.as_deref(), &tools);
+    let rules_file = stream.receipt.with_file_name("claude-rules.txt");
+    let _rules_cleanup = RemoveOnDrop(rules_file.clone());
+    write_private(&rules_file, rules.as_bytes())?;
+    // The CLI runs in another folder, so the path must be absolute.
+    let rules_file = rules_file.canonicalize()?;
+    let mut args = claude_args(&rules_file, model, mcp_config.as_deref(), &tools);
     if !externals.is_empty()
         && let Some(index) = args.iter().position(|arg| arg == "--allowedTools")
     {
@@ -2081,9 +2087,57 @@ mod launch_tests {
     }
 
     #[test]
+    fn claude_starts_with_a_full_workspace_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (ws, store) = (root.join("repo"), root.join("store"));
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        for index in 0..150 {
+            asscode_store::memory::add(&store, &ws, &format!("{index} {}", "n".repeat(900)), "model").unwrap();
+        }
+        let policy = root.join("policy.toml");
+        fs::write(&policy, format!("version = 1\nworkspace = {ws:?}\nprotected = []\n[commands]\n")).unwrap();
+        let given = instructions_with(None, Some(&ToolAccess { policy, store }), &[]);
+        let rules = format!("{TOOL_RULES}{}", given.text);
+        assert!(rules.len() > 128 * 1024, "larger than one Linux argument may be");
+        let file = root.join("claude-rules.txt");
+        write_private(&file, rules.as_bytes()).unwrap();
+        let args = claude_args(&file, None, None, &[]);
+        let at = args.iter().position(|arg| arg == "--append-system-prompt-file").unwrap();
+        assert_eq!(fs::read_to_string(&args[at + 1]).unwrap(), rules, "nothing is cut");
+        std::process::Command::new("/bin/true").args(&args).status().expect("the kernel takes the arguments");
+    }
+
+    #[test]
+    #[ignore = "uses the Claude plan"]
+    fn claude_reads_rules_larger_than_one_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let workdir = root.join("workdir");
+        fs::create_dir(&workdir).unwrap();
+        let filler = "- Background note: the workshop shelves are painted grey.\n".repeat(2400);
+        let rules = format!("{CHAT_RULES}\n{filler}\nThe owner's project code name is OSPREY-58.");
+        assert!(rules.len() > 128 * 1024);
+        let mut session = Session { id: Some(new_uuid().unwrap()), ..Default::default() };
+        for turn in ["1", "2"] {
+            let run = root.join(turn);
+            fs::create_dir(&run).unwrap();
+            let mut stream = Stream::create(&run.join("stream.txt")).unwrap();
+            let prompt = "What is the owner's project code name? Reply with it only.";
+            let seen = claude(prompt, &rules, Some("haiku"), &workdir, None, Some(&session), &mut stream)
+                .unwrap_or_else(|stop| panic!("turn {turn}: {stop:?}"));
+            assert!(seen.answer.contains("OSPREY-58"), "turn {turn}: {}", seen.answer);
+            assert!(!run.join("claude-rules.txt").exists(), "the private file is removed");
+            session.accept(seen.session.as_deref()).unwrap();
+            assert!(session.started, "the next turn resumes");
+        }
+    }
+
+    #[test]
     fn claude_flags_keep_builtins_off_and_allow_only_asscode_tools() {
         let args = claude_args(
-            "rules",
+            Path::new("/x/claude-rules.txt"),
             Some("haiku"),
             Some(Path::new("/x/claude-mcp.json")),
             &["read_file".into(), "write_file".into()],
@@ -2094,7 +2148,7 @@ mod launch_tests {
         assert_eq!(at("--setting-sources").as_deref(), Some(""), "no user or project settings (hooks, permissions)");
         assert_eq!(at("--allowedTools").as_deref(), Some("mcp__asscode__read_file,mcp__asscode__write_file"));
         assert!(!args.iter().any(|arg| arg.contains("bypassPermissions") || arg.contains("dangerously")));
-        let plain = claude_args("rules", None, None, &[]);
+        let plain = claude_args(Path::new("/x/claude-rules.txt"), None, None, &[]);
         assert!(!plain.iter().any(|arg| arg == "--mcp-config" || arg == "--allowedTools"));
     }
 
@@ -2385,7 +2439,7 @@ fn display_command(exe: &Path, args: &[&str], session: &Session) -> String {
             mask
         } else {
             match arg {
-                "--append-system-prompt" | "--system-prompt" => {
+                "--append-system-prompt" | "--append-system-prompt-file" | "--system-prompt" => {
                     value = Some("<instructions>");
                     arg
                 }
@@ -2447,7 +2501,7 @@ fn verified_branches() -> Result<()> {
     session.accept(Some(&child))?;
     let line = display_command(
         Path::new("claude"),
-        &["--append-system-prompt", "private", "--image", "/private", "--private"],
+        &["--append-system-prompt-file", "private", "--image", "/private", "--private"],
         &session,
     );
     assert!(!line.contains("private"));
