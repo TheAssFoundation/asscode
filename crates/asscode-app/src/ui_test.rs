@@ -1039,7 +1039,7 @@ fn desktop_commits_real_operator_actions() {
         widget::<gtk::ToggleButton>(&root, "nav-8").is_active()
             && buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).contains("Earlier question about wombats")
     });
-    // Tool calls: collapsed rows with an arrow, in place between the model's words, during and after the answer.
+    // Tool calls: none in the conversation, all in the one tree at the top, which starts closed.
     let tooled =
         asscode_core::chat::create(&store, asscode_providers::Provider::Claude, Some("haiku".into()), None).unwrap();
     let turn = asscode_core::chat::send(&store, &tooled.id, "Check the build").unwrap();
@@ -1064,11 +1064,14 @@ fn desktop_commits_real_operator_actions() {
         serde_json::to_vec(&json!({"page": crate::backend::PAGE_CHAT, "chat": tooled.id})).unwrap(),
     )
     .unwrap();
-    let expanders = || {
+    let tree = widget::<gtk::Expander>(&root, "chat-tools-tree");
+    let named = |from: &gtk::Widget, name: &str| {
         let mut found = Vec::new();
-        let mut pending = vec![widget::<gtk::TextView>(&root, "chat-view").upcast::<gtk::Widget>()];
+        let mut pending = vec![from.clone()];
         while let Some(current) = pending.pop() {
-            if let Ok(expander) = current.clone().downcast::<gtk::Expander>() {
+            if let Ok(expander) = current.clone().downcast::<gtk::Expander>()
+                && (name.is_empty() || expander.widget_name() == name)
+            {
                 found.push(expander);
             }
             let mut child = current.first_child();
@@ -1080,7 +1083,21 @@ fn desktop_commits_real_operator_actions() {
         found.sort_by_key(|expander| expander.label().map(|label| label.to_string()).unwrap_or_default());
         found
     };
+    let expanders = || named(tree.upcast_ref(), "chat-tool");
+    wait_for(|| tree.is_visible() && tree.label().unwrap() == "2 tool calls, 1 failed");
+    assert!(!tree.is_expanded(), "the tree starts closed");
+    assert!(expanders().is_empty(), "calls are drawn when they are looked at");
+    let talk = widget::<gtk::TextView>(&root, "chat-view");
+    assert!(named(talk.upcast_ref(), "").is_empty(), "no tool call in the conversation");
+    // Above the conversation on the page.
+    let below = tree.compute_point(&talk, &gtk::graphene::Point::zero()).unwrap();
+    assert!(below.y() < 0., "{below:?}");
+    tree.set_expanded(true);
     wait_for(|| expanders().len() == 2);
+    assert_eq!(
+        named(tree.upcast_ref(), "chat-tool-group")[0].label().unwrap(),
+        "2 tool calls, 1 failed · Check the build"
+    );
     let shown_text = {
         let buffer = widget::<gtk::TextView>(&root, "chat-view").buffer();
         buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
@@ -1093,7 +1110,8 @@ fn desktop_commits_real_operator_actions() {
     let first_pos = shown_text.find("Let me look").unwrap();
     let second_pos = shown_text.find("It builds").unwrap();
     assert!(first_pos < second_pos);
-    // Opened stays open when the view is rebuilt (a new message arrives).
+    assert!(shown_text.contains("first.\n\nIt builds"), "comments stay apart: {shown_text:?}");
+    // Opened stays open when a new message arrives.
     expanders()[0].set_expanded(true);
     asscode_core::chat::note(&store, &tooled.id, "A later note.").unwrap();
     wait_for(|| {
@@ -1165,6 +1183,40 @@ fn desktop_commits_real_operator_actions() {
         .unwrap();
     wait_for(|| view_text().contains("It builds. Done.") && row.label().unwrap().as_str() == "bash  make  ✓");
     assert!(expanders().len() == 1 && expanders()[0] == row, "the row was updated in place, not redrawn");
+    assert_eq!(tree.label().unwrap(), "1 tool call · latest: bash  make  ✓", "the closed line says what runs now");
+    // The message box grows with its text to half the page and then scrolls; a drag sets it.
+    let box_height = || input.parent().and_then(|scroll| scroll.parent()).unwrap().height();
+    let page = widget::<gtk::Expander>(&root, "chat-tools-tree").parent().unwrap();
+    wait_for(|| box_height() == crate::chat_ui::composer::REST);
+    input.buffer().set_text(&"line\n".repeat(12));
+    wait_for(|| box_height() > 180);
+    input.buffer().set_text(&"line\n".repeat(400));
+    wait_for(|| box_height() == page.height() / 2);
+    let end = widget::<gtk::TextView>(&root, "chat-view").vadjustment().unwrap();
+    wait_for(|| end.value() + end.page_size() >= end.upper() - 2.);
+    if let Some(path) = std::env::var_os("ASSCODE_DESKTOP_PROOF_HALF") {
+        let child = window.child().unwrap().downcast::<gtk::Box>().unwrap();
+        let app_window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
+        wait_for(|| capture_view(&app_window, &child, &PathBuf::from(&path)).is_ok());
+    }
+    input.buffer().set_text("");
+    wait_for(|| box_height() == crate::chat_ui::composer::REST);
+    // A title given during the answer shows in the tab without a click.
+    let tabs = || {
+        let mut names = Vec::new();
+        let mut next = widget::<gtk::Box>(&root, "chat-tabs").first_child();
+        while let Some(pair) = next {
+            let button = pair.first_child().and_downcast::<gtk::ToggleButton>().unwrap();
+            names.push(button.label().unwrap().to_string());
+            next = pair.next_sibling();
+        }
+        names
+    };
+    assert!(tabs().contains(&"Build it".to_string()), "{:?}", tabs());
+    let mut renamed = asscode_core::chat::load(&store, &live_chat.id).unwrap();
+    renamed.title = "Build and test report".into();
+    asscode_core::chat::save(&store, &renamed).unwrap();
+    wait_for(|| tabs().contains(&"Build and test report".to_string()));
     let follow = widget::<gtk::CheckButton>(&root, "chat-follow");
     assert!(follow.is_active());
     let scroll = widget::<gtk::TextView>(&root, "chat-view").vadjustment().unwrap();

@@ -5,6 +5,7 @@
 //! session), `turns/<n>/` (prompt, stream, tool log, checkpoints) and `running` (the turn worker's pid while busy).
 pub mod attachment;
 pub mod review;
+mod title;
 use anyhow::{Context, Result, bail, ensure};
 use asscode_mcp::updates;
 use asscode_providers::{Job, Provider, Session, Stop, ToolAccess};
@@ -26,6 +27,9 @@ pub struct Chat {
     pub active: u32,
     pub id: String,
     pub title: String,
+    /// How many of the owner's messages there were when the chat was last named; 0 = not named yet.
+    #[serde(default)]
+    pub titled: usize,
     pub provider: Provider,
     pub model: Option<String>,
     /// The policy whose workspace the tools work in; None = no tools.
@@ -82,6 +86,7 @@ pub fn create(store: &Path, provider: Provider, model: Option<String>, policy: O
         active: 0,
         id: format!("chat-{time}"),
         title: "New chat".into(),
+        titled: 0,
         provider,
         model: model.filter(|model| !model.is_empty() && model != "default"),
         policy,
@@ -446,13 +451,25 @@ fn a_late_correction_survives_a_failed_turn_until_delivered() -> Result<()> {
 /// Entry point of a turn worker process: `<exe> --chat-turn STORE ID TURN`. Writes the answer (or why there is
 /// none) as the next message. Exit 0 on an answer, 3 when blocked, 4 when it failed.
 pub fn turn_worker(store: &Path, id: &str, number: u32) -> i32 {
-    match work(store, id, number, asscode_providers::run_chat) {
+    // The title never holds up an answer or fails one: it is made beside it and gets a few seconds more at the end.
+    // When this process ends, so does the request.
+    let (finished, done) = std::sync::mpsc::channel::<()>();
+    let (named, naming) = std::sync::mpsc::channel::<()>();
+    let (place, chat) = (store.to_path_buf(), id.to_owned());
+    std::thread::spawn(move || {
+        let _ = title::keep_current(&place, &chat, &done, asscode_providers::name_chat);
+        drop(named);
+    });
+    let code = match work(store, id, number, asscode_providers::run_chat) {
         Ok(code) => code,
         Err(error) => {
             let _ = note(store, id, &format!("Failed: {error:#}"));
             4
         }
-    }
+    };
+    drop(finished);
+    let _ = naming.recv_timeout(std::time::Duration::from_secs(15));
+    code
 }
 
 fn work(
@@ -508,6 +525,10 @@ fn work(
                 return Ok(result);
             }
             chat.updated = now();
+            // The chat may have been given a new title during the answer.
+            let _guard = inbox_lock(&chat_dir)?;
+            let current = load(store, id)?;
+            (chat.title, chat.titled) = (current.title, current.titled);
             save(store, &chat)?;
             Ok(result)
         })();

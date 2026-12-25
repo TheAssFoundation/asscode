@@ -322,6 +322,8 @@ fn check(entry: &Value, name: &str, now: f64, min_remaining: f64) -> Result<()> 
 /// One plan-limit bar: `remaining` is the share left in percent, `None` when no figure is available.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meter {
+    /// Whose plan it is; None for a line about the Usage Meter itself.
+    pub provider: Option<Provider>,
     pub name: String,
     pub window: String,
     pub remaining: Option<f64>,
@@ -363,12 +365,17 @@ pub fn meters() -> Vec<Meter> {
 fn meters_from(state: &Value, now: f64) -> Vec<Meter> {
     let mut rows = Vec::new();
     for tool in state["ai"]["limits"]["tools"].as_array().into_iter().flatten() {
+        let provider = match tool["key"].as_str().unwrap_or_default().split('_').next() {
+            Some("claude") => Some(Provider::Claude),
+            Some("codex") => Some(Provider::OpenAi),
+            _ => None,
+        };
         let name = clean(tool["name"].as_str().or(tool["key"].as_str()).unwrap_or("Plan"), 32);
         let fresh = (0.0..=FRESH_SECS).contains(&(now - tool["updated"].as_f64().unwrap_or_default()));
         let windows: Vec<&Value> = tool["windows"].as_array().into_iter().flatten().collect();
         if windows.is_empty() {
             let why = tool["error"].as_str().or(tool["unavailable"].as_str()).unwrap_or("no figure reported");
-            rows.push(Meter { name, window: "limit".into(), remaining: None, note: clean(why, 80) });
+            rows.push(Meter { provider, name, window: "limit".into(), remaining: None, note: clean(why, 80) });
             continue;
         }
         for window in windows {
@@ -378,6 +385,7 @@ fn meters_from(state: &Value, now: f64) -> Vec<Meter> {
                 note = format!("stale reading{}{note}", if note.is_empty() { "" } else { " · " });
             }
             rows.push(Meter {
+                provider,
                 name: name.clone(),
                 window: clean(window["label"].as_str().unwrap_or("plan"), 24),
                 remaining,
@@ -394,6 +402,22 @@ fn meters_from(state: &Value, now: f64) -> Vec<Meter> {
     rows
 }
 
+/// Only the plans of providers that are signed in here. With none, there is nothing to measure.
+pub fn meters_for(meters: &[Meter], signed_in: &[Provider]) -> Vec<Meter> {
+    let hosted = signed_in.iter().any(|provider| *provider != Provider::Ollama);
+    let wanted = |meter: &&Meter| meter.provider.map_or(hosted, |provider| signed_in.contains(&provider));
+    meters.iter().filter(wanted).cloned().collect()
+}
+
+#[test]
+fn meters_only_show_for_providers_that_are_signed_in() {
+    let meter = |provider| Meter { provider, ..Meter::default() };
+    let all = [meter(Some(Provider::Claude)), meter(Some(Provider::OpenAi)), meter(None)];
+    assert_eq!(meters_for(&all, &[Provider::Claude, Provider::Ollama]), [all[0].clone(), all[2].clone()]);
+    assert_eq!(meters_for(&all, &[Provider::Claude, Provider::OpenAi]), all);
+    assert!(meters_for(&all, &[]).is_empty() && meters_for(&all, &[Provider::Ollama]).is_empty());
+}
+
 #[test]
 fn meters_name_each_window_and_explain_missing_limits() {
     let state = serde_json::json!({"live_limits": true, "ai": {"limits": {"tools": [
@@ -403,6 +427,7 @@ fn meters_name_each_window_and_explain_missing_limits() {
         {"key": "claude_fable", "name": "Claude Fable", "updated": 100, "windows": [], "error": "unavailable"}]}}});
     let rows = meters_from(&state, 100.0);
     assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.provider == Some(Provider::Claude)));
     assert_eq!(rows[0].remaining, Some(94.0));
     assert_eq!(rows[0].note, "resets in 3 h 0 min");
     assert_eq!(rows[2].remaining, None);

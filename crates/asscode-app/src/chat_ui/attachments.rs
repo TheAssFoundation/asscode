@@ -38,7 +38,7 @@ impl Tray {
         notice: &gtk::Label,
         parent: &gtk::ApplicationWindow,
         inner: &gtk::Box,
-        scroll: &gtk::ScrolledWindow,
+        scroll: &gtk::Box,
         input: &gtk::TextView,
     ) -> Self {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);

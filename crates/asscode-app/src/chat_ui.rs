@@ -2,8 +2,10 @@
 //! model's answer, and a message box. Each message runs as its own turn process (`--chat-turn`), so the window stays
 //! responsive and Stop can end exactly that turn.
 mod attachments;
+pub mod composer;
 mod markdown;
 mod reviewer;
+mod tool_tree;
 use asscode_core::chat;
 use asscode_providers::{Provider, Status};
 use chat::attachment::Attachment;
@@ -39,11 +41,8 @@ struct State {
     /// What the conversation view shows now (re-rendered only when it changes).
     shown: Option<String>,
     showing_changes: bool,
-    /// Tool calls the owner opened (chat:turn:index); everything else stays collapsed.
-    expanded: std::collections::HashSet<String>,
-    /// The blocks the view shows now, and each tool call's row (to update its mark in place).
+    /// The blocks the view shows now.
     shown_blocks: Vec<Block>,
-    tool_rows: HashMap<String, (gtk::Expander, gtk::Label)>,
     /// Count the chat's videos again (after a turn ended or another chat was opened).
     recount_videos: bool,
 }
@@ -107,7 +106,7 @@ enum Block {
     Speaker(String, String),
     Text(String),
     Literal(String),
-    /// A tool call: collapsed by default (an arrow opens it).
+    /// A tool call. The page shows these in the tool tree (`tool_tree::split`), never in the conversation.
     Tool {
         key: String,
         title: String,
@@ -149,7 +148,7 @@ fn tool_title(name: &str, args: &serde_json::Value) -> String {
     format!("{name}{context}  {what}")
 }
 
-/// The instruction files a turn was given, as a collapsed row: on the first turn, and again when they changed.
+/// The instruction files a turn was given, as a row of the tool tree: on the first turn, and again when they changed.
 fn loaded_files(store: &Path, chat_id: &str, turn: u32) -> Option<Block> {
     let report = |turn: u32| {
         let dir = store.join("chats").join(chat_id).join("turns").join(turn.to_string());
@@ -267,6 +266,8 @@ pub struct ChatPage {
     pub open: Rc<dyn Fn(String)>,
     /// Call when the provider list changes.
     pub refresh_providers: Rc<dyn Fn()>,
+    /// The message box's height, which the owner can change.
+    pub composer: composer::Composer,
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -295,7 +296,7 @@ fn date(seconds: u64) -> String {
         .unwrap_or_default()
 }
 
-/// The conversation: who said what, and the model's tool calls where they happened (collapsed).
+/// Who said what, and the model's tool calls where they happened.
 fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
     let model = provider_name(chat.provider);
     let mut blocks = Vec::new();
@@ -359,8 +360,9 @@ fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
     blocks
 }
 
-/// Draw one block at the end of the view: names in bold, text as text, a tool call as a collapsed row with an arrow.
-fn draw_block(view: &gtk::TextView, block: &Block, first: bool, state: &Rc<RefCell<State>>) {
+/// Draw one block at the end of the view: names in bold, text as text.
+fn draw_block(view: &gtk::TextView, block: &Block, previous: Option<&Block>) {
+    let first = previous.is_none();
     let buffer = view.buffer();
     let mut end = buffer.end_iter();
     match block {
@@ -387,6 +389,10 @@ fn draw_block(view: &gtk::TextView, block: &Block, first: bool, state: &Rc<RefCe
             buffer.insert(&mut end, "\n");
         }
         Block::Text(text) => {
+            // The model spoke, used tools and spoke again: its comments stay apart.
+            if matches!(previous, Some(Block::Text(_))) {
+                buffer.insert(&mut end, "\n");
+            }
             let at = buffer.end_iter();
             if let Some(mark) = buffer.mark("answer-start") {
                 buffer.move_mark(&mark, &at);
@@ -397,52 +403,21 @@ fn draw_block(view: &gtk::TextView, block: &Block, first: bool, state: &Rc<RefCe
         }
         // Your own messages get the same Markdown rendering as answers, so fenced code shows as a code box.
         Block::Literal(text) => markdown::insert(view, text.trim_end()),
-        Block::Tool { key, title, detail } => {
-            let anchor = buffer.create_child_anchor(&mut end);
-            let expander = gtk::Expander::new(Some(title));
-            expander.set_widget_name("chat-tool");
-            expander.add_css_class("chat-tool");
-            let body = gtk::Label::new(Some(detail));
-            body.set_xalign(0.0);
-            body.set_wrap(true);
-            body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-            body.set_selectable(true);
-            body.set_max_width_chars(110);
-            body.add_css_class("monospace");
-            body.set_margin_start(18);
-            expander.set_child(Some(&body));
-            expander.set_expanded(state.borrow().expanded.contains(key));
-            let remembered = key.clone();
-            let remember = Rc::clone(state);
-            expander.connect_expanded_notify(move |expander| {
-                let mut state = remember.borrow_mut();
-                if expander.is_expanded() {
-                    state.expanded.insert(remembered.clone());
-                } else {
-                    state.expanded.remove(&remembered);
-                }
-            });
-            view.add_child_at_anchor(&expander, &anchor);
-            let mut end = buffer.end_iter();
-            buffer.insert(&mut end, "\n");
-            state.borrow_mut().tool_rows.insert(key.clone(), (expander, body));
-        }
+        Block::Tool { .. } => {}
     }
 }
 
 /// Draw the whole conversation from scratch (another chat, or a change that is not just new output).
 fn show_blocks(view: &gtk::TextView, blocks: &[Block], state: &Rc<RefCell<State>>) {
     view.buffer().set_text("");
-    state.borrow_mut().tool_rows.clear();
     for (index, block) in blocks.iter().enumerate() {
-        draw_block(view, block, index == 0, state);
+        draw_block(view, block, index.checked_sub(1).map(|previous| &blocks[previous]));
     }
     state.borrow_mut().shown_blocks = blocks.to_vec();
 }
 
 /// Bring the view up to `blocks` by changing only what changed: text that grew gets its new end, new blocks are
-/// added, a tool call whose outcome arrived gets its mark in place. Anything else redraws everything. Returns whether
-/// the view changed.
+/// added. Anything else redraws everything. Returns whether the view changed.
 fn update_blocks(view: &gtk::TextView, blocks: &[Block], state: &Rc<RefCell<State>>) -> bool {
     let old = state.borrow().shown_blocks.clone();
     if old == blocks {
@@ -458,12 +433,6 @@ fn update_blocks(view: &gtk::TextView, blocks: &[Block], state: &Rc<RefCell<Stat
             continue;
         }
         match (was, now) {
-            (Block::Tool { key: was_key, .. }, Block::Tool { key, title, detail }) if was_key == key => {
-                if let Some((expander, body)) = state.borrow().tool_rows.get(key) {
-                    expander.set_label(Some(title));
-                    body.set_text(detail);
-                }
-            }
             // Reparse only the streaming tail because closing a fence can change earlier formatting.
             (Block::Text(_), Block::Text(text)) if index == old.len() - 1 => {
                 let mark = buffer.mark("answer-start").expect("drawn model block");
@@ -476,8 +445,8 @@ fn update_blocks(view: &gtk::TextView, blocks: &[Block], state: &Rc<RefCell<Stat
             }
         }
     }
-    for block in &blocks[old.len()..] {
-        draw_block(view, block, old.is_empty(), state);
+    for (index, block) in blocks.iter().enumerate().skip(old.len()) {
+        draw_block(view, block, index.checked_sub(1).map(|previous| &blocks[previous]));
     }
     state.borrow_mut().shown_blocks = blocks.to_vec();
     true
@@ -556,6 +525,8 @@ pub fn build(
     let about = label("", "muted");
     about.set_widget_name("chat-about");
     inner.append(&about);
+    let tools = tool_tree::ToolTree::new();
+    inner.append(&tools.root);
 
     let view = gtk::TextView::builder()
         .editable(false)
@@ -573,6 +544,7 @@ pub fn build(
     follow.set_widget_name("chat-follow");
     let transcript = gtk::ScrolledWindow::builder().child(&view).vexpand(true).hexpand(true).build();
     inner.append(&transcript);
+    stay_at_the_end(&transcript);
 
     let input = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -582,10 +554,10 @@ pub fn build(
         .bottom_margin(6)
         .build();
     input.set_widget_name("chat-input");
-    let input_scroll =
-        gtk::ScrolledWindow::builder().child(&input).min_content_height(70).max_content_height(180).build();
-    input_scroll.set_propagate_natural_height(true);
-    let tray = attachments::Tray::new(&state, &notice, &parent, &inner, &input_scroll, &input);
+    let input_scroll = gtk::ScrolledWindow::builder().child(&input).build();
+    let composer = composer::Composer::new(&inner, &input_scroll, &input);
+    inner.append(&composer.handle);
+    let tray = attachments::Tray::new(&state, &notice, &parent, &inner, composer.widget(), &input);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let send = gtk::Button::with_label("Send");
     send.set_widget_name("chat-send");
@@ -769,8 +741,8 @@ pub fn build(
                         chat::load(&store, id).map(|chat| chat.title).unwrap_or_else(|_| "Missing chat".into())
                     }
                 };
-                let short: String = if title.chars().count() > 28 {
-                    format!("{}…", title.chars().take(27).collect::<String>())
+                let short: String = if title.chars().count() > 36 {
+                    format!("{}…", title.chars().take(35).collect::<String>())
                 } else {
                     title.clone()
                 };
@@ -1291,12 +1263,16 @@ pub fn build(
         let transcript = transcript.clone();
         let follow = follow.clone();
         let mut replying = None;
+        // The chat whose finished answer was already scrolled to; its worker can end a little later.
+        let mut settled: Option<String> = None;
         let (send, stop, undo, changes, evidence, videos) =
             (send.clone(), stop.clone(), undo.clone(), changes.clone(), evidence.clone(), videos.clone());
         let rebuild_tabs = Rc::clone(&rebuild_tabs);
         let input = input.clone();
         let root_weak = root.downgrade();
         let notice = notice.clone();
+        let (page, tools, composer) = (inner.downgrade(), tools.clone(), composer.clone());
+        let mut named: Option<(String, String)> = None;
         glib::timeout_add_local(Duration::from_millis(350), move || {
             let Some(root) = root_weak.upgrade() else { return glib::ControlFlow::Break };
             let mut finished = false;
@@ -1348,6 +1324,19 @@ pub fn build(
                 Some(Tab::Chat(id)) => chat::load(&store, id).ok(),
                 _ => None,
             };
+            // The chat got a new title while it was open.
+            let title = chat.as_ref().map(|chat| (chat.id.clone(), chat.title.clone()));
+            if let (Some(now), Some(before)) = (&title, &named)
+                && now.0 == before.0
+                && now.1 != before.1
+            {
+                rebuild_tabs();
+            }
+            named = title;
+            if let Some(page) = page.upgrade() {
+                tools.fit(page.height());
+                composer.fit();
+            }
             let busy = chat.as_ref().is_some_and(|chat| chat::running(&store, &chat.id).is_some());
             let undoable = chat.as_ref().map_or(0, |chat| chat::undoable(&store, &chat.id));
             send.set_sensitive(active.is_some());
@@ -1402,6 +1391,8 @@ pub fn build(
                 (None, _) => String::new(),
             };
             let fresh = state.borrow().shown.as_ref() != Some(&showing);
+            let (talk, calls) = tool_tree::split(chat.as_ref().map(|chat| render(&store, chat)).unwrap_or_default());
+            tools.show(chat.as_ref().map_or("", |chat| &chat.id), &calls, busy);
             let changed = match (&chat, showing_changes) {
                 (Some(chat), true) => {
                     let diffs = chat::diffs(&store, &chat.id);
@@ -1417,13 +1408,12 @@ pub fn build(
                         false
                     }
                 }
-                (Some(chat), false) => {
-                    let blocks = render(&store, chat);
+                (Some(_), false) => {
                     if fresh {
-                        show_blocks(&view, &blocks, &state);
+                        show_blocks(&view, &talk, &state);
                         true
                     } else {
-                        update_blocks(&view, &blocks, &state)
+                        update_blocks(&view, &talk, &state)
                     }
                 }
                 (None, _) => {
@@ -1435,8 +1425,14 @@ pub fn build(
                 }
             };
             state.borrow_mut().shown = Some(showing);
-            let done =
-                chat.as_ref().is_some_and(|c| !busy && (replying.as_ref() == Some(&c.id) || ended.contains(&c.id)));
+            let done = chat.as_ref().is_some_and(|c| {
+                let answered = !busy && replying.as_ref() == Some(&c.id);
+                let ended = !busy && ended.contains(&c.id) && settled.take().as_ref() != Some(&c.id);
+                if answered && !ended {
+                    settled = Some(c.id.clone());
+                }
+                answered || ended
+            });
             replying = chat.as_ref().filter(|_| busy).map(|c| c.id.clone());
             if !showing_changes && (changed || done) {
                 let bottom = done || (busy && follow.is_active());
@@ -1510,7 +1506,28 @@ pub fn build(
             Err(e) => notice.set_text(&format!("No completed report: {e:#}")),
         }
     });
-    ChatPage { root, open, refresh_providers, follow }
+    ChatPage { root, open, refresh_providers, follow, composer }
+}
+
+/// A conversation read at its end stays there when the message box or the tool tree takes room from it.
+fn stay_at_the_end(transcript: &gtk::ScrolledWindow) {
+    let at_end = Rc::new(std::cell::Cell::new(true));
+    let look = {
+        let at_end = Rc::clone(&at_end);
+        move |place: &gtk::Adjustment| at_end.set(place.value() + place.page_size() >= place.upper() - 2.)
+    };
+    let place = transcript.vadjustment();
+    place.connect_value_changed(look.clone());
+    place.connect_upper_notify(look);
+    let weak = transcript.downgrade();
+    place.connect_page_size_notify(move |_| {
+        let Some(transcript) = weak.upgrade().filter(|_| at_end.get()) else { return };
+        // Not during the layout that changed the size.
+        glib::idle_add_local_once(move || {
+            let place = transcript.vadjustment();
+            place.set_value(place.upper() - place.page_size());
+        });
+    });
 }
 
 fn spawn_worker(store: &Path, id: &str, turn: u32) -> anyhow::Result<Child> {

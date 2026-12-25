@@ -81,7 +81,7 @@ fn spawn(desktop: &Desktop<'_>, script: &str) -> Result<(Child, OwnedFd)> {
             Ok(())
         });
     }
-    let child = command.spawn().context("could not start the command on the desktop")?;
+    let child = crate::spawn::spawn(&mut command).context("could not start the command on the desktop")?;
     Ok((child, writing))
 }
 

@@ -1,5 +1,6 @@
 ```text
 asscode/
+├── BACKLOG.md                 # Every owner request with its status and evidence
 ├── CONTRIBUTING.md            # Contributor verification practices
 ├── tests/local_broker.py      # Stub public search and revocation tests
 ├── packaging/release-notes/v1.0.24-1.md # Local coding release notes
@@ -20,16 +21,19 @@ asscode/
 │   ├── asscode-app/           # GTK desktop: Chat (chat_ui.rs), Memory (memory_ui.rs), Folders (folders_ui.rs + folders.rs, the managed policy), shared context settings (context_ui.rs), the GitHub page and sign-in (github_ui.rs), messages models show or speak (announce.rs), notifications (notify.rs), questions (questions_ui.rs), supervisor autostart, jobs, dialogs; assets/ (logo SVG + built-in 128 px PNG for the toolbar button)
 │   │   ├── src/ui.rs           # Main window, running build in the title bar, navigation and settings
 │   │   ├── src/backend/automatic.rs # The high, normal and low priority folders, and Automatic self assign
+│   │   ├── src/chat_ui/tool_tree.rs # All tool calls of a chat in one closed tree at the top
+│   │   ├── src/chat_ui/composer.rs # The message box: grows with its text, resized with a handle
 │   │   ├── src/chat_ui/markdown.rs # Native selectable agent Markdown and code spans
 │   │   ├── src/chat_ui/attachments.rs # GTK picker, drops, preview and removal for each chat
 │   │   ├── src/chat_ui/reviewer.rs # Native Evidence review chooser
-│   │   ├── src/layout.rs       # Sidebar visibility, quit shortcut, text size and missing icon fallbacks
+│   │   ├── src/layout.rs       # Sidebar visibility, quit shortcut, text size, message box height, missing icon fallbacks and theme repairs
 │   │   ├── src/text_size.rs    # Window-wide text size (scales this process's GTK font setting)
 │   │   └── src/ui_test.rs      # GTK interaction and window checks
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
 │   ├── asscode-core/          # Lifecycle, scheduling, worker supervision, chats (chat.rs), evidence pages (evidence.rs)
 │   │   ├── src/chat/attachment.rs # Validate and snapshot owner-selected text and images
+│   │   ├── src/chat/title.rs  # Renews a chat's title as its topic changes
 │   │   ├── src/chat/review.rs # Private evidence references, branch records and review dispatch
 │   │   ├── src/resume.rs      # Build retry context from earlier attempts, plan, decisions and corrections
 │   │   ├── src/supervisor.rs  # Worker lifecycle, activity sampling, idle pause and hard deadlines
@@ -47,7 +51,7 @@ asscode/
 │   ├── asscode-policy/        # Protected edits, TOML profiles and evidence gates
 │   ├── asscode-providers/     # Claude/OpenAI CLIs (plan logins), Ollama with its tool loop (local_tools.rs), admission, live transcripts
 │   │   └── src/lib.rs         # Provider calls and content-free model.progress markers for Claude job attempts
-│   ├── asscode-sandbox/       # Read-only snapshots, Linux process isolation and explicit desktop execution
+│   ├── asscode-sandbox/       # Read-only snapshots, Linux process isolation and explicit desktop execution; spawn.rs refuses arguments Linux would refuse, by name
 │   │   ├── src/ram.rs         # Resource limits and verified user scope for sandboxed RAM builds and guest boots
 │   │   └── src/desktop.rs     # Opt-in host Bash, session environment, process-group supervision and output capture
 │   └── asscode-store/         # SQLite handoffs, sessions, command approvals, owner settings (settings.rs), memory notes (memory.rs), owner questions (questions.rs), folders to open for open_path (opens.rs), messages for tell_owner (announcements.rs)

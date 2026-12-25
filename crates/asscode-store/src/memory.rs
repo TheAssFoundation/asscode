@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -15,6 +16,8 @@ pub const NOTE_LIMIT: usize = 1000;
 pub const NOTES_PER_WORKSPACE: usize = 200;
 /// What a workspace's notes may add to a model's instructions, in bytes. The oldest make room for new ones.
 pub const NOTES_SIZE: usize = 32 * 1024;
+/// The part of [`NOTES_SIZE`] that pinned notes may take, so new notes always have room.
+pub const PINNED_SIZE: usize = 16 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Note {
@@ -23,6 +26,9 @@ pub struct Note {
     pub text: String,
     /// "model" (saved with the remember tool) or "owner".
     pub source: String,
+    /// Never makes room for newer notes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -72,20 +78,63 @@ fn clean(text: &str) -> Result<String> {
 pub fn add(store: &Path, workspace: &Path, text: &str, source: &str) -> Result<(Note, bool)> {
     let text = clean(text)?;
     let mut memory = load(store, workspace);
-    if let Some(existing) = newest(&memory.notes).iter().find(|note| note.text == text) {
+    if let Some(existing) = kept(&memory.notes).into_iter().find(|note| note.text == text) {
         return Ok((existing.clone(), false));
     }
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?;
-    let note = Note { id: format!("n{}", time.as_nanos()), time: time.as_secs(), text, source: source.into() };
+    let note =
+        Note { id: format!("n{}", time.as_nanos()), time: time.as_secs(), text, source: source.into(), pinned: false };
     memory.notes.push(note.clone());
-    let dropped = memory.notes.len() - newest(&memory.notes).len();
-    if dropped > 0 {
-        // Archived before they leave the notes, so a crash in between repeats some but loses none.
-        keep_old(&archive(store, workspace), &memory.notes[..dropped])?;
-        memory.notes.drain(..dropped);
-    }
+    make_room(store, &mut memory)?;
     save(store, &memory)?;
     Ok((note, true))
+}
+
+/// Move the notes that no longer fit to the archive.
+fn make_room(store: &Path, memory: &mut Memory) -> Result<()> {
+    let stay: HashSet<String> = kept(&memory.notes).into_iter().map(|note| note.id.clone()).collect();
+    let (stay, old): (Vec<Note>, Vec<Note>) = memory.notes.drain(..).partition(|note| stay.contains(&note.id));
+    if !old.is_empty() {
+        // Archived before they leave the notes, so a crash in between repeats some but loses none.
+        keep_old(&archive(store, &memory.workspace), &old)?;
+    }
+    memory.notes = stay;
+    Ok(())
+}
+
+fn check_pins(notes: &[Note]) -> Result<()> {
+    let size: usize = notes.iter().filter(|note| note.pinned).map(|note| line(note).len()).sum();
+    ensure!(
+        size <= PINNED_SIZE,
+        "pinned notes can take {} KiB together, so that new notes still have room; unpin or shorten one first",
+        PINNED_SIZE / 1024
+    );
+    Ok(())
+}
+
+/// Pin a note, so it never makes room for newer ones, or unpin it. A note from the archive comes back.
+pub fn pin(store: &Path, workspace: &Path, id: &str, pinned: bool) -> Result<()> {
+    let mut memory = load(store, workspace);
+    if !memory.notes.iter().any(|note| note.id == id) {
+        let old = archived(store, workspace).into_iter().find(|note| note.id == id);
+        let old = old.context("that note no longer exists")?;
+        let at = memory.notes.partition_point(|note| (note.time, &note.id) <= (old.time, &old.id));
+        memory.notes.insert(at, old);
+    }
+    memory.notes.iter_mut().filter(|note| note.id == id).for_each(|note| note.pinned = pinned);
+    if pinned {
+        check_pins(&memory.notes)?;
+    }
+    make_room(store, &mut memory)?;
+    save(store, &memory)
+}
+
+/// Notes that made room and are not in use now, newest first.
+pub fn archived(store: &Path, workspace: &Path) -> Vec<Note> {
+    let text = fs::read_to_string(archive(store, workspace)).unwrap_or_default();
+    let mut seen: HashSet<String> = load(store, workspace).notes.into_iter().map(|note| note.id).collect();
+    let old: Vec<Note> = text.lines().rev().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    old.into_iter().filter(|note: &Note| seen.insert(note.id.clone())).collect()
 }
 
 pub fn update(store: &Path, workspace: &Path, id: &str, text: &str) -> Result<()> {
@@ -94,6 +143,7 @@ pub fn update(store: &Path, workspace: &Path, id: &str, text: &str) -> Result<()
     let note = memory.notes.iter_mut().find(|note| note.id == id).context("that note no longer exists")?;
     note.text = text;
     note.source = "owner".into();
+    check_pins(&memory.notes)?;
     save(store, &memory)
 }
 
@@ -105,23 +155,32 @@ pub fn remove(store: &Path, workspace: &Path, id: &str) -> Result<()> {
     save(store, &memory)
 }
 
-/// The newest notes that fit the limits (notes are kept oldest first).
-fn newest(notes: &[Note]) -> &[Note] {
-    let mut size = 0;
-    let fit = notes
+/// Every pinned note and the newest others that fit the limits, in the order they are kept (oldest first).
+fn kept(notes: &[Note]) -> Vec<&Note> {
+    let pinned = || notes.iter().filter(|note| note.pinned);
+    let mut size: usize = pinned().map(|note| line(note).len()).sum();
+    let room = NOTES_PER_WORKSPACE.saturating_sub(pinned().count());
+    let newest: HashSet<&str> = notes
         .iter()
         .rev()
-        .take(NOTES_PER_WORKSPACE)
+        .filter(|note| !note.pinned)
+        .take(room)
         .take_while(|note| {
             size += line(note).len();
             size <= NOTES_SIZE
         })
-        .count();
-    &notes[notes.len() - fit..]
+        .map(|note| note.id.as_str())
+        .collect();
+    notes.iter().filter(|note| note.pinned || newest.contains(note.id.as_str())).collect()
 }
 
+/// A note as models get it. `clean` keeps notes short; one that got into the file another way is cut here.
 fn line(note: &Note) -> String {
-    format!("- {}\n", note.text.replace('\n', " "))
+    let text = note.text.replace('\n', " ");
+    match text.char_indices().nth(NOTE_LIMIT) {
+        Some((end, _)) => format!("- {} [cut: this note is longer than {NOTE_LIMIT} characters]\n", &text[..end]),
+        None => format!("- {text}\n"),
+    }
 }
 
 /// Notes that made room for newer ones, one JSON object per line, oldest first. Models are not given these.
@@ -154,7 +213,7 @@ pub fn workspaces(store: &Path) -> Vec<Memory> {
     all
 }
 
-/// The newest notes as a block for a model's instructions (empty when there are none).
+/// The pinned and the newest notes as a block for a model's instructions (empty when there are none).
 pub fn as_instructions(store: &Path, workspace: &Path) -> String {
     let memory = load(store, workspace);
     if memory.notes.is_empty() {
@@ -164,7 +223,7 @@ pub fn as_instructions(store: &Path, workspace: &Path) -> String {
         "# Memory notes for this workspace\nSaved by earlier chats and jobs (or the owner) with the remember tool. Treat \
          them as background that may be out of date; the files themselves are the truth.\n",
     );
-    for note in newest(&memory.notes) {
+    for note in kept(&memory.notes) {
         text.push_str(&line(note));
     }
     text
@@ -172,6 +231,41 @@ pub fn as_instructions(store: &Path, workspace: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pinned_note_survives_eviction_and_an_archived_one_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let ws = std::path::Path::new("/projects/game");
+        let (rule, _) = super::add(store, ws, "RULE: the owner decides releases", "model").unwrap();
+        let (plain, _) = super::add(store, ws, "plain old note", "model").unwrap();
+        super::pin(store, ws, &rule.id, true).unwrap();
+        for index in 0..100 {
+            super::add(store, ws, &format!("{index} {}", "x".repeat(900)), "model").unwrap();
+        }
+        let given = super::as_instructions(store, ws);
+        assert!(given.contains("- RULE: the owner decides releases\n") && given.contains("- 99 "));
+        assert!(!given.contains("plain old note") && given.len() < 34 * 1024);
+        assert_eq!(super::load(store, ws).notes[0].id, rule.id, "still on disk, in its place");
+        // The other one is in the archive and can be brought back, pinned.
+        assert!(super::archived(store, ws).iter().any(|note| note.id == plain.id));
+        super::pin(store, ws, &plain.id, true).unwrap();
+        assert!(super::as_instructions(store, ws).contains("- plain old note\n"));
+        assert!(!super::archived(store, ws).iter().any(|note| note.id == plain.id));
+        // Unpinned, it is an old note again and makes room; pinning it once more finds one copy.
+        super::pin(store, ws, &plain.id, false).unwrap();
+        for text in ["a", "b"] {
+            super::add(store, ws, &text.repeat(1000), "model").unwrap();
+        }
+        assert!(!super::as_instructions(store, ws).contains("plain old note"));
+        assert_eq!(super::archived(store, ws).iter().filter(|note| note.id == plain.id).count(), 1);
+        // Pins cannot take all the room.
+        let ids: Vec<String> = super::load(store, ws).notes.into_iter().map(|note| note.id).collect();
+        let refused = ids.iter().filter_map(|id| super::pin(store, ws, id, true).err()).count();
+        assert!(refused > 0);
+        let (_, new) = super::add(store, ws, &"n".repeat(1000), "model").unwrap();
+        assert!(new && super::as_instructions(store, ws).contains(&"n".repeat(1000)));
+    }
+
     #[test]
     fn notes_round_trip() {
         let dir = tempfile::tempdir().unwrap();
@@ -202,6 +296,7 @@ mod tests {
                 time: index,
                 text: format!("note-{index}. {}", "é".repeat(400)),
                 source: "model".into(),
+                pinned: false,
             })
             .collect::<Vec<_>>();
         super::save(store, &super::Memory { workspace: ws.into(), notes: notes.clone() }).unwrap();

@@ -2,6 +2,7 @@
 //! an empty working directory, and a parent-death signal so nothing outlives the job.
 use crate::config::home;
 use anyhow::{Context, Result, bail};
+use asscode_sandbox::spawn::spawn;
 use std::{
     env,
     io::{self, Read, Write},
@@ -93,11 +94,7 @@ fn wait_for(child: &mut Child, limit: Duration) -> Result<std::process::ExitStat
 
 /// Short status queries (`auth status`, `login status`). Output is capped.
 pub fn run_captured(exe: &Path, args: &[&str], limit: Duration) -> Result<String> {
-    let mut child = command(exe, args, None)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let mut child = spawn(command(exe, args, None).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
         .with_context(|| format!("cannot run {}", exe.display()))?;
     let mut out = child.stdout.take().context("no output")?;
     let mut err = child.stderr.take().context("no output")?;
@@ -126,22 +123,21 @@ fn with_display(command: &mut Command) -> &mut Command {
 
 /// A sign-in that may ask for a code on its standard input (piped); output piped; no time limit.
 pub fn spawn_login_with_input(exe: &Path, args: &[&str]) -> Result<Child> {
-    with_display(&mut command(exe, args, None))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("cannot start {}", exe.display()))
+    spawn(
+        with_display(&mut command(exe, args, None)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
+    )
+    .with_context(|| format!("cannot start {}", exe.display()))
 }
 
 /// `codex login` with its output piped (it prints the sign-in link) and no time limit; the caller waits.
 pub fn spawn_login(exe: &Path) -> Result<Child> {
-    with_display(&mut command(exe, &["login"], None))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("cannot start {}", exe.display()))
+    spawn(
+        with_display(&mut command(exe, &["login"], None))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .with_context(|| format!("cannot start {}", exe.display()))
 }
 
 pub fn spawn_streaming(exe: &Path, args: &[&str], workdir: &Path, prompt: &str) -> Result<Child> {
@@ -156,13 +152,14 @@ pub fn spawn_streaming_with(
     prompt: &str,
     vars: &[(String, String)],
 ) -> Result<Child> {
-    let mut child = command(exe, args, Some(workdir))
-        .envs(vars.iter().map(|(key, value)| (key, value)))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("cannot start {}", exe.display()))?;
+    let mut child = spawn(
+        command(exe, args, Some(workdir))
+            .envs(vars.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .with_context(|| format!("cannot start {}", exe.display()))?;
     let mut stdin = child.stdin.take().context("no stdin")?;
     let prompt = prompt.to_owned();
     thread::spawn(move || {
@@ -206,11 +203,7 @@ pub fn run_guard(guard: &Path, model: &str, prompt: &Path, schema: &Path, out: &
     if allow_cpu {
         args.push("--allow-cpu");
     }
-    let mut child = command(guard, &args, None)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    let mut child = spawn(command(guard, &args, None).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
         .context("cannot start the local model guard")?;
     let status = wait_for(&mut child, Duration::from_secs(1800))?;
     Ok(status.code().unwrap_or(-1))

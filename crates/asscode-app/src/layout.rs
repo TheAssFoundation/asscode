@@ -31,6 +31,8 @@ pub struct Layout {
     pub quit_shortcut: Option<String>,
     /// Text size in percent of the desktop's font; None is 100.
     pub text_size: Option<u16>,
+    /// The message box's height in pixels as the owner dragged it; None is the normal one.
+    pub chat_input_height: Option<i32>,
 }
 
 impl Layout {
@@ -60,15 +62,37 @@ impl Layout {
 }
 
 /// Icons AssCode needs even when the desktop's icon theme lacks them (some themes have no `pan-down-symbolic`,
-/// which leaves every dropdown without its arrow, and do not fall back to hicolor for the app's own icon). GTK uses
+/// which leaves every dropdown without its arrow, or no `pan-end-symbolic` for closed rows, and do not fall back to hicolor for the app's own icon). GTK uses
 /// these only when the theme has no icon of that name.
-const FALLBACK_ICONS: [(&str, &str); 2] = [
+const FALLBACK_ICONS: [(&str, &str); 3] = [
     (
         "pan-down-symbolic.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M3.5 6h9L8 11z"/></svg>"##,
     ),
+    (
+        "pan-end-symbolic.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M6 3.5v9L11 8z"/></svg>"##,
+    ),
     ("org.asscode.Desktop.svg", include_str!("../assets/asscode.svg")),
 ];
+
+/// Some themes, and the gtk.css a desktop writes for its own theme, draw no arrow on rows that open and on drop-down
+/// lists, and no plan bars. Without them nothing shows that a row opens or how much is left, so these few parts are set
+/// above the user's gtk.css.
+pub fn repair_theme(display: &gdk::Display) {
+    let parts = gtk::CssProvider::new();
+    parts.load_from_data(
+        "expander { -gtk-icon-source: -gtk-icontheme(\"pan-end-symbolic\"); }
+         expander:checked { -gtk-icon-source: -gtk-icontheme(\"pan-down-symbolic\"); }
+         expander, dropdown arrow { -gtk-icon-size: 16px; min-width: 16px; min-height: 16px; opacity: 1; }
+         dropdown arrow { -gtk-icon-source: -gtk-icontheme(\"pan-down-symbolic\"); }
+         levelbar trough { min-height: 6px; padding: 0; border: none; border-radius: 3px; background: alpha(currentColor, .15); }
+         levelbar trough > block { min-height: 6px; min-width: 1px; border: none; border-radius: 3px; background: #2f9e6e; }
+         levelbar trough > block.low { background: #d9603b; }
+         levelbar trough > block.empty { background: transparent; }",
+    );
+    gtk::style_context_add_provider_for_display(display, &parts, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+}
 
 pub fn install_fallback_icons(display: &gdk::Display) {
     let dir = gtk::glib::user_cache_dir().join("asscode/icons");
@@ -97,6 +121,7 @@ fn text_size_survives_restart_and_old_files_still_load() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("desktop-layout.json"), br#"{"side_panel_hidden": true}"#).unwrap();
     assert_eq!(Layout::load(dir.path()).unwrap().text_size, None);
-    Layout { text_size: Some(160), ..Default::default() }.save(dir.path()).unwrap();
+    Layout { text_size: Some(160), chat_input_height: Some(240), ..Default::default() }.save(dir.path()).unwrap();
     assert_eq!(Layout::load(dir.path()).unwrap().text_size, Some(160));
+    assert_eq!(Layout::load(dir.path()).unwrap().chat_input_height, Some(240));
 }

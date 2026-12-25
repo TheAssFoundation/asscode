@@ -16,6 +16,7 @@ libc.workspace = true
 asscode-mcp.workspace = true
 asscode-context.workspace = true
 asscode-policy.workspace = true
+asscode-sandbox.workspace = true
 asscode-store.workspace = true
 tempfile = "3"
 

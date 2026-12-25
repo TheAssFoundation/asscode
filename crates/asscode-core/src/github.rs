@@ -138,12 +138,11 @@ fn environment(command: &mut Command) -> &mut Command {
 }
 
 fn output(command: &mut Command, what: &str, input: Option<&[u8]>) -> Result<String> {
-    let mut child = command
+    command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("could not start {what}"))?;
+        .stderr(Stdio::piped());
+    let mut child = asscode_sandbox::spawn::spawn(command).with_context(|| format!("could not start {what}"))?;
     if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
         pipe.write_all(input)?;
     }

@@ -109,7 +109,7 @@ pub fn launch(dir: &Path) -> std::io::Result<()> {
             Ok(())
         });
     }
-    let child = command.spawn()?;
+    let child = asscode_sandbox::spawn::spawn(&mut command)?;
     fs::write(dir.join("runner.pid"), child.id().to_string())?;
     // Reap short jobs while this server lives; init adopts a runner that outlives it.
     std::thread::spawn(move || {

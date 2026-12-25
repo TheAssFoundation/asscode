@@ -3,6 +3,7 @@
 
 mod desktop;
 mod ram;
+pub mod spawn;
 pub use desktop::{DESKTOP_MAX_SECONDS, Desktop, run_on_desktop, run_on_desktop_until};
 pub use ram::RamScope;
 
@@ -143,7 +144,7 @@ pub fn run(request: &Request<'_>) -> Result<Output> {
         });
     }
     let started = Instant::now();
-    let mut child = command.spawn().context("could not start kernel sandbox")?;
+    let mut child = spawn::spawn(&mut command).context("could not start kernel sandbox")?;
     let stdout = child.stdout.take().context("missing candidate stdout")?;
     let stderr = child.stderr.take().context("missing candidate stderr")?;
     let out = thread::spawn(move || collect(stdout));
@@ -461,7 +462,7 @@ pub fn run_shell(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Resu
         });
     }
     let started = Instant::now();
-    let mut child = command.spawn().context("could not start kernel sandbox")?;
+    let mut child = spawn::spawn(&mut command).context("could not start kernel sandbox")?;
     let stdout = child.stdout.take().context("missing shell stdout")?;
     let stderr = child.stderr.take().context("missing shell stderr")?;
     let out = thread::spawn(move || collect(stdout));

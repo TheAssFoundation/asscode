@@ -1226,6 +1226,14 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
             && asscode_store::memory::load(&fixture.store, &workspace_real).notes.len() == 1,
         text(&result),
     );
+    let result = call(&client, "remember", json!({"note": "Tests run with: cargo test", "pin": true})).await?;
+    suite.check(
+        "remember",
+        "pins a standing rule",
+        text(&result).contains("pinned")
+            && asscode_store::memory::load(&fixture.store, &workspace_real).notes.iter().any(|note| note.pinned),
+        text(&result),
+    );
     for (name, note) in
         [("refuses an empty note", "   ".to_string()), ("refuses a note over 1000 characters", "x".repeat(1001))]
     {

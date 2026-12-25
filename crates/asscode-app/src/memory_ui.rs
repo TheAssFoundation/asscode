@@ -29,6 +29,30 @@ fn date(seconds: u64) -> String {
 /// Set once the note list builder exists, so its own buttons can refill it.
 type Refill = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
+/// A click pins or unpins the note and shows the list again.
+fn connect_pin(
+    button: &gtk::Button,
+    store: &Path,
+    workspace: &Path,
+    id: &str,
+    pinned: bool,
+    notice: &gtk::Label,
+    again: &Refill,
+) {
+    let (store, workspace, id) = (store.to_path_buf(), workspace.to_path_buf(), id.to_owned());
+    let (notice, again) = (notice.clone(), Rc::clone(again));
+    button.connect_clicked(move |_| {
+        notice.set_text(&match memory::pin(&store, &workspace, &id, pinned) {
+            Ok(()) if pinned => "Note pinned.".to_owned(),
+            Ok(()) => "Note unpinned.".to_owned(),
+            Err(error) => format!("{error:#}"),
+        });
+        if let Some(fill) = again.borrow().clone() {
+            glib::idle_add_local_once(move || fill());
+        }
+    });
+}
+
 pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gtk::Label) -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -42,7 +66,8 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
     inner.append(&label("Memory notes", "detail-title"));
     inner.append(&label(
         "Short facts and decisions models saved with the remember tool, or that you added. Every later chat and job in that \
-         workspace gets the newest 32 KiB; older notes make room and move to an archive file. Edit or delete anything that is wrong or out of date.",
+         workspace gets the pinned notes and the newest others, 32 KiB together. When that is full, the oldest unpinned notes move to the \
+         archive at the end of this page. Pin rules and decisions that must stay.",
         "muted",
     ));
     let workspaces = gtk::StringList::new(&[]);
@@ -106,10 +131,16 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
                 let who = if note.source == "owner" { "you" } else { "a model" };
                 let meta = label(&format!("Saved by {who}, {}", date(note.time)), "muted");
                 meta.set_hexpand(true);
+                let pin = gtk::ToggleButton::with_label(if note.pinned { "Pinned" } else { "Pin" });
+                pin.set_widget_name("memory-pin");
+                pin.set_active(note.pinned);
+                pin.set_tooltip_text(Some("A pinned note never makes room for newer ones"));
                 let save = gtk::Button::with_label("Save");
                 let delete = gtk::Button::with_label("Delete");
                 delete.add_css_class("destructive-action");
                 buttons.append(&meta);
+                buttons.append(&pin);
+                connect_pin(pin.upcast_ref(), &store, &workspace, &note.id, !note.pinned, &notice, &again);
                 buttons.append(&save);
                 buttons.append(&delete);
                 line.append(&edit);
@@ -140,6 +171,35 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
                     });
                 }
             }
+            let old = memory::archived(&store, &workspace);
+            if old.is_empty() {
+                return;
+            }
+            let rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            let archive =
+                gtk::Expander::new(Some(&format!("Archive: {} older notes that models no longer get", old.len())));
+            archive.set_widget_name("memory-archive");
+            archive.set_child(Some(&rows));
+            list.append(&archive);
+            // Drawn when opened: an archive only grows.
+            let (store, notice, again, old) = (store.clone(), notice.clone(), Rc::clone(&again), RefCell::new(old));
+            archive.connect_expanded_notify(move |_| {
+                for note in old.take() {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let text = label(&note.text, "");
+                    text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    text.set_selectable(true);
+                    text.set_hexpand(true);
+                    let back = gtk::Button::with_label("Pin again");
+                    back.set_widget_name("memory-restore");
+                    back.set_valign(gtk::Align::Start);
+                    back.set_tooltip_text(Some("Bring this note back and keep it"));
+                    connect_pin(&back, &store, &workspace, &note.id, true, &notice, &again);
+                    row.append(&text);
+                    row.append(&back);
+                    rows.append(&row);
+                }
+            });
         })
     };
     *fill_notes.borrow_mut() = Some(Rc::clone(&show_notes));

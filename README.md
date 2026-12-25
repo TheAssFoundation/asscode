@@ -166,6 +166,17 @@ a tab without deleting the chat. Answers stream in; **Stop** ends the running
 answer. **Show file changes** and **Undo file changes** cover the changes
 AssCode tracked. Ctrl+Enter sends.
 
+The conversation shows only what was said. Every tool call is in one closed line at the top, with the number of calls,
+failures and, during an answer, the latest call. Click it to see the calls by answer, newest answer first, and click a
+call for its input and result.
+
+The message box grows with your text up to half the page, then scrolls. Drag the handle above it to make it bigger or
+smaller; the size is remembered. Double-click the handle for the normal size.
+
+A chat's title follows its topic. With the first answer and after every third message AssCode asks the chat's provider
+for a new one: one small request from your last four messages (Claude: the Haiku model), within the same plan limits and
+reserve as an answer. Ollama chats take the title from your message and send nothing extra.
+
 **Drafts.** Switching chats or closing the window saves unsent text and attachment
 copies in your private local store. Each chat has its own draft, including one for
 **New chat**. Reopening does not send anything. Choose the provider and check tool
@@ -202,8 +213,10 @@ instructions: yours for all of AssCode (Settings → *Instructions for every
 model*, saved as `~/.config/asscode/AGENTS.md`), then the workspace's own
 `AGENTS.md` and `CLAUDE.md` (unless protected), then the workspace's memory
 notes. Models save notes with the `remember` tool; the **Memory** page lists
-them per workspace to edit, delete or add your own. The newest 32 KiB are
-kept; the oldest notes make room and move to an archive file. With *Keep SESSION.md and
+them per workspace to edit, delete or add your own. Models get the pinned notes and
+the newest others, 32 KiB together; the oldest unpinned notes make room and move to an archive.
+**Pin** keeps a rule or decision for good (up to 16 KiB of pins), and the archive on that page
+lists the older notes to pin again. With *Keep SESSION.md and
 FILETREE.md up to date* on, models with tools maintain those two files.
 Models can look at pictures (renders, screenshots) with `view_image`. Long
 commands (renders, bakes, builds) can run as background jobs that keep going

@@ -420,7 +420,8 @@ impl Worker {
                 Ok(())
             });
         }
-        let child = command.spawn().with_context(|| format!("could not start worker for step {}", claim.step_index))?;
+        let child = asscode_sandbox::spawn::spawn(&mut command)
+            .with_context(|| format!("could not start worker for step {}", claim.step_index))?;
         Ok(Self {
             key: claim.key,
             child,

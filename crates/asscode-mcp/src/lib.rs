@@ -497,6 +497,11 @@ pub struct RememberArgs {
         description = "One fact or decision worth keeping for later sessions in this workspace (at most 1000 characters)"
     )]
     pub note: String,
+    #[serde(default)]
+    #[schemars(
+        description = "true for a standing owner rule or a decision that must never be dropped to make room for newer notes (default false; pinned notes share 16 KiB)"
+    )]
+    pub pin: bool,
 }
 
 fn ok(text: impl Into<String>) -> Result<CallToolResult, McpError> {
@@ -1958,7 +1963,8 @@ impl AssCodeTools {
         }
         let (python, script, settings) = web_helper()
             .ok_or("web search is not set up on this machine (the owner can set it up in AssCode's Settings)")?;
-        let mut child = std::process::Command::new(python)
+        let mut helper = std::process::Command::new(python);
+        helper
             .arg(script)
             .arg(command)
             .arg(value)
@@ -1970,8 +1976,8 @@ impl AssCodeTools {
             .env("SEARXNG_SETTINGS_PATH", settings)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
+            .stderr(std::process::Stdio::null());
+        let mut child = asscode_sandbox::spawn::spawn(&mut helper)
             .map_err(|error| format!("could not start the web helper: {error}"))?;
         let mut stdout = child.stdout.take().ok_or("no helper output")?;
         let reader = std::thread::spawn(move || {
@@ -2513,16 +2519,22 @@ impl AssCodeTools {
         description = "Save a short memory note for this workspace: a fact, decision or convention that later chats and jobs here should know (for example how to run the tests, or a decision the owner made). Notes are given to every later session in this workspace; the owner can see, edit and delete them. Do not save secrets or things that are obvious from the files."
     )]
     fn remember(&self, Parameters(args): Parameters<RememberArgs>) -> Result<CallToolResult, McpError> {
-        let log = json!({"chars": args.note.chars().count()});
-        let result = asscode_store::memory::add(&self.state.store, self.workspace(), &args.note, "model")
-            .map(|(_, new)| {
-                if new {
+        let log = json!({"chars": args.note.chars().count(), "pin": args.pin});
+        let (store, workspace) = (&self.state.store, self.workspace());
+        let result = asscode_store::memory::add(store, workspace, &args.note, "model")
+            .and_then(|(note, new)| {
+                if args.pin && !note.pinned {
+                    asscode_store::memory::pin(store, workspace, &note.id, true)
+                        .map_err(|error| error.context("the note is saved but not pinned"))?;
+                    return Ok("saved and pinned; it stays when older notes make room".to_owned());
+                }
+                Ok(if new {
                     "saved; later chats and jobs in this workspace will see this note".to_owned()
                 } else {
                     "already saved (an identical note exists)".to_owned()
-                }
+                })
             })
-            .map_err(|error| error.to_string());
+            .map_err(|error| format!("{error:#}"));
         self.finish("remember", log, result)
     }
 

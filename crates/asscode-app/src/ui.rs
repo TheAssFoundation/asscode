@@ -365,6 +365,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     }
     let display = gtk::prelude::WidgetExt::display(&win);
     crate::layout::install_fallback_icons(&display);
+    crate::layout::repair_theme(&display);
     crate::layout::request_workspace_blur(&win, &display);
 
     let shell = horizontal(0);
@@ -1640,6 +1641,19 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             }
         });
     }
+    if let Some(height) = layout.borrow().chat_input_height {
+        chat_page.composer.set(height);
+    }
+    {
+        let (layout, store, notice) = (layout.clone(), store.clone(), notice.clone());
+        chat_page.composer.connect_changed(move |height| {
+            layout.borrow_mut().chat_input_height =
+                Some(height).filter(|height| *height != crate::chat_ui::composer::REST);
+            if let Err(e) = layout.borrow().save(&store) {
+                notice.set_text(&format!("Could not save the message box size. {e}"));
+            }
+        });
+    }
     stack.add_named(&chat_page.root, Some("chat"));
     crate::questions_ui::watch(store.clone(), win.clone());
     crate::folders_ui::watch_opens(store.clone());
@@ -2187,6 +2201,8 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         output_view,
         side_meters,
         usage_meters,
+        shown_meters: RefCell::default(),
+        providers: Rc::clone(&providers),
         service_state,
         service,
         notice,
@@ -2404,6 +2420,8 @@ struct Widgets {
     output_view: gtk::TextView,
     side_meters: gtk::Box,
     usage_meters: gtk::Box,
+    shown_meters: RefCell<Vec<asscode_providers::admission::Meter>>,
+    providers: Rc<RefCell<Vec<asscode_providers::Status>>>,
     service_state: gtk::Label,
     service: gtk::Button,
     notice: gtk::Label,
@@ -2507,9 +2525,18 @@ impl Widgets {
             control = controller.borrow_mut();
             control.render_selection = false;
         }
-        if control.view.meters != view.meters || self.side_meters.first_child().is_none() {
-            fill_meters(&self.side_meters, &view.meters, false);
-            fill_meters(&self.usage_meters, &view.meters, true);
+        // Plan bars only for providers that are signed in; a provider signed in or out changes them at once.
+        let signed_in: Vec<asscode_providers::Provider> = self
+            .providers
+            .borrow()
+            .iter()
+            .filter_map(|status| asscode_providers::Provider::parse(&status.provider).ok())
+            .collect();
+        let meters = asscode_providers::admission::meters_for(&view.meters, &signed_in);
+        if *self.shown_meters.borrow() != meters {
+            fill_meters(&self.side_meters, &meters, false);
+            fill_meters(&self.usage_meters, &meters, true);
+            self.shown_meters.replace(meters);
         }
         self.usage_meters.set_visible(control.page == PAGE_USAGE);
         self.detail_title.set_text(&view.title);

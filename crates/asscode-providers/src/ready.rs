@@ -181,8 +181,8 @@ fn check(provider: Provider, with_tools: bool) -> Result<Option<String>> {
     let mut command = Command::new(exe);
     command.args(["qualify", "--json", "--for", provider.id()]);
     let output = tempfile::tempfile()?;
-    let mut child =
-        command.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(Stdio::null()).spawn().context("the check")?;
+    command.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(Stdio::null());
+    let mut child = asscode_sandbox::spawn::spawn(&mut command).context("the check")?;
     let started = std::time::Instant::now();
     while child.try_wait()?.is_none() {
         if started.elapsed() > LIMIT {
