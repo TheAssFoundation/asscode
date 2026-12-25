@@ -1055,7 +1055,7 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
         // The same projects' files for other apps (GEMINI.md, .cursor/rules, ...), when those apps are shared.
         let mut shared = Instructions::after(given.text.len(), &given.files);
         let folders: Vec<PathBuf> = roots.iter().map(|root| workspace.join(root)).collect();
-        shared.projects(sources, &folders, &|path| path.to_str().is_none_or(&hidden));
+        shared.projects(sources, &folders, &|path| path.to_str().is_none_or(hidden));
         given.take(&mut shared);
         // Notes are kept per place: the folders' common parent (where the remember tool saves them) and each folder
         // (notes saved while it was the only folder).
