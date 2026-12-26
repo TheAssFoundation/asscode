@@ -18,7 +18,8 @@ gh auth status --hostname github.com --active >/dev/null
 gh attestation verify --help | grep -q -- '--source-digest' || die 'Update github-cli to verify the release commit.'
 api() { gh api --hostname github.com "repos/$repo/$1" "${@:2}"; }
 # AUR must still hold the recipe of the last published release. The source commit's own copy already has the new version.
-previous=$(api releases --jq ".[] | select(.draft | not) | .tag_name | select(. != \"$tag\")" | head -n1)
+# The first match is picked inside jq: "| head -n1" ended the script with a broken pipe (exit 141).
+previous=$(api releases --jq "[.[] | select(.draft | not) | .tag_name | select(. != \"$tag\")][0] // empty")
 [[ -n $previous ]] || die 'No earlier release found to compare AUR with.'
 export ASSCODE_AUR_BASE_TREE
 ASSCODE_AUR_BASE_TREE=$(api "contents/packaging?ref=$previous" --jq '.[] | select(.name == "aur") | .sha')

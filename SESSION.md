@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-26 · 1.0.30-1 released on GitHub and AUR on the owner's word
+
+**Done:** source dc6269c, pin 83ff749, package built from the public archive with its tests, main CI and release workflow passed, provenance checked, AUR 1.0.30-1 uploaded.
+
+**Found:** `finish-release.sh` ended with exit 141 before creating anything: `gh api … | head -n1` broke the pipe once there were several releases. The first match is now picked inside jq; the release ran to the end with that line (AC-9 is thereby exercised).
+
+**Rule (owner):** tested work is committed at once; AUR uploads only on the owner's decision, asked for each release.
+
+**Next:** AC-15 and AC-16 (cut-off answers and jobs continue by themselves) are being written in the working tree, uncommitted.
+
 ## 2026-12-25 · 1.0.30-1 installed: readable chats, a message box with room, pinned notes, safe program starts
 
 **Stage:** 1.0.30-1 is installed on this machine. Local commits only; nothing pushed, no release, AUR pin not set.
