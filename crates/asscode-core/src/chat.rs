@@ -46,7 +46,7 @@ pub struct Chat {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Message {
-    /// "you", "steer", "model" or "error".
+    /// "you", "steer", "model", "error" or "cut" (what the model had written of an answer that was cut off).
     pub role: String,
     pub text: String,
     pub time: u64,
@@ -71,13 +71,7 @@ fn dir(store: &Path, id: &str) -> Result<PathBuf> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temporary = path.with_extension("new");
-    let _ = fs::remove_file(&temporary);
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(temporary, path)?;
-    Ok(())
+    Ok(asscode_store::storage::write_atomic(path, bytes)?)
 }
 
 pub fn create(store: &Path, provider: Provider, model: Option<String>, policy: Option<PathBuf>) -> Result<Chat> {
@@ -165,9 +159,9 @@ pub fn save_tabs(store: &Path, ids: &[String]) -> Result<()> {
 }
 
 fn append(store: &Path, id: &str, message: &Message) -> Result<()> {
-    let mut file =
-        OpenOptions::new().append(true).create(true).mode(0o600).open(dir(store, id)?.join("messages.jsonl"))?;
-    writeln!(file, "{}", serde_json::to_string(message)?)?;
+    // One write per message; a line torn by a crash is closed first so it cannot swallow this one, and the message
+    // is on disk before anything is built on it.
+    asscode_mcp::journal::append_line(&dir(store, id)?.join("messages.jsonl"), &serde_json::to_string(message)?, true)?;
     Ok(())
 }
 
@@ -277,6 +271,23 @@ pub fn continue_interrupted(store: &Path, id: &str) -> Result<Option<u32>> {
             save(store, &chat)?;
         }
         write_atomic(&path.join(CONTINUED), (done + 1).to_string().as_bytes())?;
+        // What the model had written so far stays in the conversation, marked, and goes back to the model.
+        let partial = fs::read_to_string(turn.join("stream.txt")).unwrap_or_default();
+        let partial = partial.trim_end();
+        if !partial.is_empty() {
+            append(
+                store,
+                id,
+                &Message {
+                    role: "cut".into(),
+                    text: format!("{partial}\n\n[cut off here: the session ended]"),
+                    time: now(),
+                    turn: Some(cut),
+                },
+            )?;
+        }
+        // Which tool calls had finished, which were in flight, and what became of those (never a guess).
+        let calls = asscode_mcp::journal::report(&turn);
         note(
             store,
             id,
@@ -303,6 +314,25 @@ pub fn continue_interrupted(store: &Path, id: &str) -> Result<Option<u32>> {
              - Then carry on with the interrupted work until it is finished and report as usual, saying what the cut \
              cost, if anything.\n\nThe owner's message you were working on:\n\n{asked}"
         );
+        let mut prompt = prompt;
+        if !calls.is_empty() {
+            prompt.push_str(&format!(
+                "\n\n{calls}Rules for these: a call marked repeatable may simply be run again. One marked landed must not \
+                 be repeated. One marked not landed may be done again. For one marked unknown or partly, look at the \
+                 real state first; if you cannot tell and doing it twice could do harm, ask the owner with ask_owner."
+            ));
+        }
+        if !partial.is_empty() {
+            let tail: String = {
+                let chars: Vec<char> = partial.chars().collect();
+                chars[chars.len().saturating_sub(6000)..].iter().collect()
+            };
+            prompt.push_str(&format!(
+                "\n\nWhat you had written of your answer when the cut came (the owner sees it, marked as cut off). \
+                 Continue from there instead of starting over. A tool request you were writing at that moment was \
+                 never run:\n\n{tail}"
+            ));
+        }
         prepare_turn(store, id, &prompt, &[], true)?
     };
     Ok(Some(number))
@@ -894,6 +924,16 @@ fn a_killed_worker_is_continued() -> Result<()> {
         // An answer that never comes: the parent kills this process while it "works".
         work(&store, &id, 1, |_, turn, _, _| {
             fs::write(turn.join("half-done"), "the model was here")?;
+            // Half an answer on screen, one tool call finished and one in flight.
+            fs::write(turn.join("stream.txt"), "The build passed and now I am edit")?;
+            use asscode_mcp::journal;
+            let place = journal::Place { workspace: store.clone(), store: store.clone(), scope: "s".into() };
+            journal::open(turn, &place)?;
+            let undo = turn.join("undo");
+            let built =
+                journal::start(turn, "s", &undo, "bash", &serde_json::json!({"command": "python3 release.py"}))?;
+            journal::done(turn, &built, true);
+            journal::start(turn, "s", &undo, "tell_owner", &serde_json::json!({"message": "the build is done"}))?;
             fs::write(store.join("working"), "")?;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
@@ -924,7 +964,7 @@ fn a_killed_worker_is_continued() -> Result<()> {
     worker.kill()?;
     worker.wait()?;
     assert!(running(store, &id).is_none() && interrupted(store, &id));
-    assert_eq!(messages(store, &id).len(), 1, "the killed worker said nothing");
+    assert_eq!(messages(store, &id).len(), 1, "the killed worker left no message");
     let next = continue_interrupted(store, &id)?.expect("a continuation");
     assert_eq!(next, 2);
     let mut seen = String::new();
@@ -936,13 +976,20 @@ fn a_killed_worker_is_continued() -> Result<()> {
         0
     );
     assert!(seen.contains("turn 1") && seen.contains("was cut off") && seen.contains("a long job"), "{seen}");
+    // The half answer goes back to the model, with what became of its tool calls: one finished (not to be
+    // repeated), one in flight whose outcome nobody knows; no result is made up.
+    assert!(seen.contains("The build passed and now I am edit") && seen.contains("never run"), "{seen}");
+    assert!(seen.contains("bash python3 release.py (ok)"), "{seen}");
+    assert!(seen.contains("tell_owner the build is done -> unknown"), "{seen}");
     assert!(dir(store, &id)?.join("turns/1/half-done").exists(), "what the cut turn wrote is still there");
     let all = messages(store, &id);
     let said: Vec<(&str, &str)> = all.iter().map(|message| (message.role.as_str(), message.text.as_str())).collect();
-    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said.len(), 4, "{said:?}");
     assert_eq!(said[0], ("you", "a long job"));
-    assert!(said[1].1.contains("Continuing by itself (1 of 3)"), "{said:?}");
-    assert_eq!(said[2], ("model", "finished after the cut"));
+    // The owner sees what had been written, and where the cut was.
+    assert_eq!(said[1], ("cut", "The build passed and now I am edit\n\n[cut off here: the session ended]"));
+    assert!(said[2].1.contains("Continuing by itself (1 of 3)"), "{said:?}");
+    assert_eq!(said[3], ("model", "finished after the cut"));
     assert!(!interrupted(store, &id) && running(store, &id).is_none());
     Ok(())
 }

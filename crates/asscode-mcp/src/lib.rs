@@ -14,6 +14,7 @@ pub mod background;
 pub mod changes;
 pub mod checks;
 pub mod client;
+pub mod journal;
 mod patch;
 pub mod qualify;
 mod recipes;
@@ -166,6 +167,8 @@ struct State {
     opened: Mutex<Vec<std::time::Instant>>,
     /// When tell_owner last reached the owner (for its rate limit).
     told: Mutex<Vec<std::time::Instant>>,
+    /// Shell calls in progress: (command, action id, journal id), put there by `call_tool` for `run_bash`.
+    calls: Mutex<Vec<(String, String, String)>>,
 }
 
 #[derive(Clone)]
@@ -523,6 +526,15 @@ impl AssCodeTools {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&config.audit)
             .context("cannot open the tool audit log")?;
+        // A line torn by an earlier cut is closed, so it cannot swallow the first line of this run.
+        if fs::read(&config.audit).is_ok_and(|bytes| bytes.last().is_some_and(|last| *last != b'\n')) {
+            let _ = (&audit).write_all(b"\n");
+        }
+        journal::open(
+            config.audit.parent().context("invalid audit path")?,
+            &journal::Place { workspace: profile.workspace.clone(), store: config.store.clone(), scope: scope.clone() },
+        )
+        .context("cannot open the call journal")?;
         let mut tool_router = Self::tool_router();
         for name in TOOLS {
             let offered = config.tools.iter().any(|tool| tool == name) && qualified.iter().any(|tool| tool == name);
@@ -544,6 +556,7 @@ impl AssCodeTools {
                 undo: undo_dir(&config.audit),
                 opened: Mutex::new(Vec::new()),
                 told: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
             }),
             tool_router,
         })
@@ -1077,6 +1090,23 @@ impl AssCodeTools {
                         Use the sandbox for supported work; do not prompt or retry desktop commands while off."
                 .into());
         }
+        // The command learns its action id (the same when it is repeated after a cut): see `journal`.
+        let call =
+            self.state.calls.lock().ok().and_then(|calls| calls.iter().find(|call| call.0 == args.command).cloned());
+        let with_id;
+        let args = match &call {
+            Some((_, action, _)) => {
+                with_id = BashArgs {
+                    command: format!("export {}={action}\n{}", journal::ACTION_ENV, args.command),
+                    background: args.background,
+                    desktop: args.desktop,
+                    ram_scope: args.ram_scope,
+                    timeout_secs: args.timeout_secs,
+                };
+                &with_id
+            }
+            None => args,
+        };
         if args.background {
             return self.start_background(args, audit).map(|text| (text, true));
         }
@@ -1101,6 +1131,9 @@ impl AssCodeTools {
         );
         let (report, unchanged) = {
             let _guard = self.edit_lock().map_err(|error| error.to_string())?;
+            if let Some((_, _, id)) = &call {
+                journal::applying(self.run_dir(), id);
+            }
             self.apply_plan(&plan, started)
         };
         audit["workspace_unchanged"] = json!(unchanged);
@@ -1178,12 +1211,22 @@ impl AssCodeTools {
         };
         let timeout = args.timeout_secs.unwrap_or(3600).clamp(1, spec.limit());
         spec.timeout_secs = timeout;
-        fs::write(dir.join("spec.json"), serde_json::to_vec_pretty(&spec).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
+        asscode_store::storage::write_atomic(
+            &dir.join("spec.json"),
+            &serde_json::to_vec_pretty(&spec).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
         let index = self.job_index();
         fs::create_dir_all(&index).map_err(|e| e.to_string())?;
         fs::write(dir.join("owner"), &self.state.scope).map_err(|e| e.to_string())?;
-        let label: String = args.command.lines().next().unwrap_or("").chars().take(96).collect();
+        let label: String = args
+            .command
+            .lines()
+            .find(|line| !line.starts_with(&format!("export {}=", journal::ACTION_ENV)))
+            .unwrap_or("")
+            .chars()
+            .take(96)
+            .collect();
         let label = match (args.desktop, args.ram_scope) {
             (true, _) => format!("[desktop] {label}"),
             (_, Some(scope)) => format!("[RAM: {}] {label}", scope.name()),
@@ -2490,7 +2533,7 @@ impl AssCodeTools {
     }
 
     #[tool(
-        description = "Run any bash command line (pipes, scripts, builds, tests, git, sed...) in AssCode's sandbox: an overlay of the workspace without protected paths, no home folder, read-only system, its own process space, network only if the owner switched it on. Afterwards every file it created, changed or deleted in the workspace is applied back through the same checks as write_file (protected paths refused; new symbolic links not put into the real folders; files changed meanwhile left alone; git-ignored output such as build folders not copied back), and each applied change can be undone by the owner. Returns the real exit status, output and the list of applied changes. With desktop: true the command runs on the owner's real desktop instead (see that parameter): use it only for what the sandbox cannot do, such as starting the Unreal editor through its guard."
+        description = "Run any bash command line (pipes, scripts, builds, tests, git, sed...) in AssCode's sandbox: an overlay of the workspace without protected paths, no home folder, read-only system, its own process space, network only if the owner switched it on. Afterwards every file it created, changed or deleted in the workspace is applied back through the same checks as write_file (protected paths refused; new symbolic links not put into the real folders; files changed meanwhile left alone; git-ignored output such as build folders not copied back), and each applied change can be undone by the owner. Returns the real exit status, output and the list of applied changes. With desktop: true the command runs on the owner's real desktop instead (see that parameter): use it only for what the sandbox cannot do, such as starting the Unreal editor through its guard. Every command gets $ASSCODE_ACTION_ID, an id that stays the same when the command is repeated after an interruption: send it as the idempotency key with any request that changes something at an outside service."
     )]
     fn bash(&self, Parameters(args): Parameters<BashArgs>) -> Result<CallToolResult, McpError> {
         let mut log = json!({"command": args.command.chars().take(500).collect::<String>(),
@@ -3157,8 +3200,39 @@ impl ServerHandler for AssCodeTools {
             return refused("Skipped duplicate failed shell request. Check stderr, working directory, version or changed inputs before retrying.").map(rmcp::model::CallToolResponse::Complete);
         }
         *self.state.last_failed.lock().unwrap() = None;
+        // Written before the call acts, closed when it returns: a call with a start and no end was cut off, and
+        // the next turn is told so instead of redoing it blindly.
+        let (tool, arguments) = (key.0.clone(), request.arguments.clone().map_or(json!({}), Value::Object));
+        let dir = self.run_dir().to_path_buf();
+        let journal_id = match journal::start(&dir, &self.state.scope, &self.state.undo, &tool, &arguments) {
+            Ok(id) => id,
+            Err(error) => {
+                return refused(format!("Nothing ran: the call could not be recorded first ({error:#})."))
+                    .map(rmcp::model::CallToolResponse::Complete);
+            }
+        };
+        let command = arguments.get("command").and_then(Value::as_str).filter(|_| tool == "bash").map(str::to_owned);
+        if let Some(command) = &command {
+            let action = journal::entries(&dir)
+                .into_iter()
+                .rev()
+                .find(|entry| entry.id == journal_id)
+                .map(|entry| entry.action)
+                .unwrap_or_default();
+            self.state.calls.lock().unwrap().push((command.clone(), action, journal_id.clone()));
+        }
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let mut reply = self.tool_router.call(call).await?;
+        let reply = self.tool_router.call(call).await;
+        if command.is_some() {
+            self.state.calls.lock().unwrap().retain(|call| call.2 != journal_id);
+        }
+        let failed = match &reply {
+            Ok(rmcp::model::CallToolResponse::Complete(result)) => result.is_error == Some(true),
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        journal::done(&dir, &journal_id, !failed);
+        let mut reply = reply?;
         if let rmcp::model::CallToolResponse::Complete(result) = &mut reply {
             if shell
                 && updates::pending(self.state.audit_path.parent().unwrap()).is_empty()

@@ -305,6 +305,7 @@ fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
             "you" => "You",
             "steer" => "You · correction",
             "model" => model,
+            "cut" => "Answer so far (cut off)",
             _ => "AssCode",
         };
         if message.role == "model"

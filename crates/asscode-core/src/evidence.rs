@@ -653,6 +653,7 @@ pub fn chat_page(store: &Path, id: &str) -> Result<PathBuf> {
             "you" => "You",
             "steer" => "You · correction",
             "model" => "Model",
+            "cut" => "Model · answer so far (cut off)",
             _ => "AssCode",
         };
         let who = if message.role == "model"

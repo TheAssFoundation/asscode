@@ -1,5 +1,21 @@
 # Session
 
+## 2026-12-26 · 1.0.32-1: resume safety check (AC-17, the owner's handoff)
+
+**Stage:** source committed locally, package built; see `dist/resume-safety/review.html` for whether it is installed. Not pushed, no release.
+
+**Found already fine:** tool file writes (temp file + rename, checkpoint first), `remember`, chat.json, questions, memory, settings, the queue (sqlite), a tool request is only run when the provider CLI sent it whole.
+
+**Found missing, now done:** no record that a tool call had started (`asscode-mcp/src/journal.rs`: `calls.jsonl`, start before, done after, classes Repeatable / Check / Once, landing checks for edits, commits, owner questions, background jobs, `$ASSCODE_ACTION_ID` for shell commands); the partial answer was dropped (now a `cut` message and part of the continuation prompt, `chat::continue_interrupted`; jobs get `journal::cut_report` in `resume.rs`); a torn last line in the jsonl logs swallowed the next line (`journal::append_line`); eight state files were written in place (`storage::write_atomic`). `asscode journal RUN_FOLDER` prints the findings.
+
+**Checked:** fmt, Clippy clean; workspace tests 192 passed, 0 failed; `tests/auto_continue.py` 6 of 6; `tests/resume_kill.py` 60 runs, 57 real kills, 0 wrong end states; window test offscreen with the cut-off answer on screen. Logs in `dist/resume-safety/`.
+
+**Not covered:** the owner's own MCP servers are not journaled; run_command, tell_owner, open_path are "outcome unknown"; the kill test uses a scripted stand-in for the model; not yet seen on a real logout.
+
+**Trap:** two sandboxed bash calls sent in the same moment can fail with "bwrap: Can't make overlay mount ... Device or resource busy"; send them one after the other.
+
+**Next:** owner installs (`bash dist/resume-safety/install.sh`), restarts AssCode, logs out with a chat working. Open: AC-10, AC-11.
+
 ## 2026-12-26 · 1.0.31-1: chats and jobs cut off by a logout continue by themselves (AC-15, AC-16)
 
 **Stage:** source committed locally, package built; see `dist/auto-continue/review.html` for whether it is installed. Not pushed, no release.

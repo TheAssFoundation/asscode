@@ -46,6 +46,7 @@ fn run() -> Result<()> {
   asscode providers                                # Claude, OpenAI and Ollama: login, models, admission
   asscode local-check MODEL:TAG [--test]   # metadata or one synthetic schema challenge
   asscode qualify [--tools-only] [--live-web] [--json|--rows]   # conformance suite: MCP tools and provider CLIs
+  asscode journal RUN_FOLDER...                    # tool calls of cut-off runs: finished, in flight, landed or not
   asscode changes STORE TASK                       # the files a task's model changed, as diffs
   asscode evidence STORE TASK|CHAT                 # a self-contained HTML evidence page for a job or chat
   asscode context STORE                            # what each shared app's folder holds, and what is on
@@ -148,6 +149,17 @@ fn run() -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
             println!("{}", asscode_providers::headers_json(text(server)?, &pairs)?);
             return Ok(());
+        }
+        [action, dirs @ ..] if action == "journal" && !dirs.is_empty() => {
+            // What became of the tool calls of these runs (turn or attempt folders whose processes are gone).
+            let runs: Vec<_> = dirs
+                .iter()
+                .map(|dir| {
+                    let dir = Path::new(dir);
+                    json!({"dir": dir, "calls": asscode_mcp::journal::recover(dir), "report": asscode_mcp::journal::report(dir)})
+                })
+                .collect();
+            json!({"runs": runs})
         }
         [action, config] if action == "_mcp" => {
             return asscode_mcp::serve_stdio(Path::new(config));

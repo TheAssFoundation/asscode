@@ -209,8 +209,6 @@ pub fn run_job(dir: &Path) -> anyhow::Result<()> {
         },
         Err(error) => Done { code: None, signal: None, timed_out: false, stopped, error: format!("{error:#}"), ended },
     };
-    let temporary = dir.join("done.json.new");
-    fs::write(&temporary, serde_json::to_vec(&done)?)?;
-    fs::rename(temporary, dir.join("done.json"))?;
+    asscode_store::storage::write_atomic(&dir.join("done.json"), &serde_json::to_vec(&done)?)?;
     Ok(())
 }

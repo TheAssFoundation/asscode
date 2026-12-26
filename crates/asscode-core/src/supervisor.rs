@@ -146,9 +146,9 @@ pub fn serve(directory: &Path, slots: usize, fixtures: bool) -> Result<()> {
                         fs::read_to_string(dir.join("reason.txt")).ok()
                     }
                     .unwrap_or_else(|| default.into());
-                    fs::write(
-                        dir.join("exit.json"),
-                        serde_json::to_vec(&serde_json::json!({"status":status,"detail":detail}))?,
+                    asscode_store::storage::write_atomic(
+                        &dir.join("exit.json"),
+                        &serde_json::to_vec(&serde_json::json!({"status":status,"detail":detail}))?,
                     )?;
                     stopped_because = stop_reason(&outcome, dir);
                 }
@@ -214,9 +214,7 @@ fn continued(directory: &Path) -> std::collections::BTreeMap<String, u32> {
 }
 
 fn save_continued(directory: &Path, counts: &std::collections::BTreeMap<String, u32>) -> Result<()> {
-    let temporary = directory.join(format!("{CONTINUED}.new"));
-    fs::write(&temporary, serde_json::to_vec(counts)?)?;
-    Ok(fs::rename(temporary, directory.join(CONTINUED))?)
+    Ok(asscode_store::storage::write_atomic(&directory.join(CONTINUED), &serde_json::to_vec(counts)?)?)
 }
 
 fn forget_continued(directory: &Path, key: &str) -> Result<()> {

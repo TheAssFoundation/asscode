@@ -165,8 +165,8 @@ impl Review {
             Profile::load(&scoped)?;
             review.tree = Some(tree);
             review.policy = policy.into();
-            fs::write(attempt.join("isolation.json"), serde_json::to_vec(&review)?)?;
-            fs::write(dir.join("continued"), attempt.as_os_str().as_encoded_bytes())?;
+            asscode_store::storage::write_atomic(&attempt.join("isolation.json"), &serde_json::to_vec(&review)?)?;
+            asscode_store::storage::write_atomic(&dir.join("continued"), attempt.as_os_str().as_encoded_bytes())?;
             return Ok(scoped);
         }
         clean(&repo)?;
@@ -176,7 +176,7 @@ impl Review {
         git(&repo, &["worktree", "add", "-b", &branch, tree.to_str().context("invalid tree path")?, &base])?;
         let review =
             Self { repo, policy: policy.into(), fingerprint, base, target, branch, head: String::new(), tree: None };
-        fs::write(attempt.join("isolation.json"), serde_json::to_vec(&review)?)?;
+        asscode_store::storage::write_atomic(&attempt.join("isolation.json"), &serde_json::to_vec(&review)?)?;
         Profile::load(&scoped)?;
         Ok(scoped)
     }
@@ -221,8 +221,8 @@ impl Review {
         clean(&tree)?;
         review.head = git(&tree, &["rev-parse", "HEAD"])?;
         let diff = git(&tree, &["diff", "--no-ext-diff", "--no-textconv", &review.base, &review.head, "--"])?;
-        fs::write(dir.join("branch.diff"), diff)?;
-        fs::write(dir.join("isolation.json"), serde_json::to_vec(&review)?)?;
+        asscode_store::storage::write_atomic(&dir.join("branch.diff"), diff.as_bytes())?;
+        asscode_store::storage::write_atomic(&dir.join("isolation.json"), &serde_json::to_vec(&review)?)?;
         Ok(())
     }
 
@@ -263,7 +263,7 @@ impl Review {
         }
         let result =
             format!("{} {}. Branch retained for recovery.", if merge { "Merged" } else { "Discarded" }, self.branch);
-        fs::write(dir.join("decision"), &result)?;
+        asscode_store::storage::write_atomic(&dir.join("decision"), result.as_bytes())?;
         git(&self.repo, &["worktree", "remove", tree.to_str().context("invalid tree")?])?;
         Ok(result)
     }

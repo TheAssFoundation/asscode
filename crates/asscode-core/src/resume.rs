@@ -54,6 +54,16 @@ pub(crate) fn context(store: &Path, key: &str, current: Option<&Path>) -> Result
         } else if last.join("isolation.json").is_file() {
             body.push("Prior changes were in a separate checkout. Do not assume they are present.".into());
         }
+        // An attempt that ended without a result was cut off: say what its tool calls came to.
+        {
+            let calls = asscode_mcp::journal::cut_report(last);
+            if !calls.is_empty() {
+                body.push(format!(
+                    "The last attempt was cut off (the session ended under it). {calls}A call marked repeatable may be run \
+                     again; landed: do not repeat; not landed: do it again; unknown or partly: look at the real state first."
+                ));
+            }
+        }
         let mut paths = std::collections::BTreeSet::new();
         let mut decisions = VecDeque::new();
         let mut commands = VecDeque::new();

@@ -102,3 +102,7 @@ asscode/
 - tests/auto_continue.py: real supervisors on a private store: jobs cut off by SIGTERM or a kill continue, the owner's Stop does not (python3 -I tests/auto_continue.py target/debug/asscode)
 - packaging/release-notes/v1.0.31-1.md: release notes, work that was cut off continues by itself
 - dist/auto-continue/: evidence of 1.0.31-1 (review.html, test logs, continued.png, jobs.log, live.log, install.sh); local, not in git
+- crates/asscode-mcp/src/journal.rs: record of every tool call (start, done), repeatable or not, and the look-up of a call that was in flight when the session ended
+- tests/resume_kill.py: scripted task (build, edit, commit, one outside request) on the real tool server, killed at random points and resumed; end state must equal an uninterrupted run
+- packaging/release-notes/v1.0.32-1.md: release notes, continuing after a cut never does a step twice
+- dist/resume-safety/: evidence of 1.0.32-1 (review.html, kill.log, test logs, continued.png, install.sh); local, not in git

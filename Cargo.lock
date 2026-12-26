@@ -25,7 +25,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "asscode-app"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "asscode-context",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-cli"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "asscode-context",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-context"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "asscode-policy",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-core"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "asscode-mcp",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-mcp"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "asscode-context",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-policy"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "image",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-providers"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "asscode-context",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-sandbox"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "libc",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "asscode-store"
-version = "1.0.31-1"
+version = "1.0.32-1"
 dependencies = [
  "anyhow",
  "rusqlite",

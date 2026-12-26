@@ -147,7 +147,7 @@ pub fn execute(mut job: Job, dir: &Path, repository: Option<&Path>, reviewer: Op
     };
     let mut result = contract(&answer, check.passed)?;
     result["check_detail"] = json!(check.detail);
-    fs::write(dir.join("contract.json"), serde_json::to_vec(&result)?)?;
+    asscode_store::storage::write_atomic(&dir.join("contract.json"), &serde_json::to_vec(&result)?)?;
     let detail = result["detail"].as_str().unwrap_or_default();
     if result["status"] == "blocked" {
         return Err(Stop::Blocked(detail.into()));

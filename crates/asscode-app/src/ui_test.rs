@@ -1916,6 +1916,10 @@ fn cut_off_chat_continues() {
         made.id
     };
     let cut = make("Build the terminal package and install it", Some(format!("{pid} 1")));
+    // What the model had written of its answer when the session ended.
+    let first = store.join("chats").join(&cut).join("turns/1");
+    fs::create_dir_all(&first).unwrap();
+    fs::write(first.join("stream.txt"), "The package is built and its 25 tests pass. Next I am instal").unwrap();
     let old = make("Stopped on an older version", Some(pid.to_string()));
     let stopped = make("Stopped by the owner", Some(format!("{pid} 1")));
     chat::stopped(&store, &stopped).unwrap();
@@ -1941,6 +1945,9 @@ fn cut_off_chat_continues() {
     assert!(notes.iter().any(|text| text.contains("Continuing by itself (1 of 3)")), "{notes:?}");
     let prompt = fs::read_to_string(store.join("chats").join(&cut).join("turns/2/prompt.txt")).unwrap();
     assert!(prompt.contains("was cut off") && prompt.contains("Build the terminal package"), "{prompt}");
+    assert!(prompt.contains("Next I am instal"), "the model gets what it had written: {prompt}");
+    let kept = chat::messages(&store, &cut).into_iter().find(|message| message.role == "cut").expect("kept");
+    assert!(kept.text.starts_with("The package is built") && kept.text.contains("[cut off here"), "{}", kept.text);
     for id in [&old, &stopped] {
         assert_eq!(chat::turns(&store, id).len(), 1, "left alone");
     }
