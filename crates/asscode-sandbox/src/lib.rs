@@ -220,6 +220,37 @@ pub struct Overlay<'a> {
 /// seccomp filter on sockets), read-only /usr, private /tmp, no home, all capabilities dropped, its own PID namespace
 /// torn down with it. The real workspace is never written: every change lands in `upper`.
 pub fn run_shell(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Result<Output> {
+    // The kernel lets go of an ended command's overlay a moment after the command itself is gone. A command that
+    // starts in that moment on the same writable layer is refused before its script runs, so trying again is safe.
+    let give_up = Instant::now() + BUSY_WAIT.min(timeout);
+    let mut pause = Duration::from_millis(20);
+    loop {
+        let output = run_shell_once(overlay, script, timeout)?;
+        if !still_busy(&output) || Instant::now() + pause >= give_up {
+            return Ok(output);
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(500));
+    }
+}
+
+/// How long a sandbox waits for the overlay of the command before it.
+const BUSY_WAIT: Duration = Duration::from_secs(20);
+
+/// Whether bwrap itself could not mount an overlay because its writable layer is still in use. Then nothing of the
+/// script ran: bwrap mounts everything before it starts the shell. A script that prints the same words prints more
+/// than this one line, or ends with something else than bwrap's status 1, or writes to stdout.
+fn still_busy(output: &Output) -> bool {
+    let line = output.stderr.trim_end();
+    output.code == Some(1)
+        && !output.timed_out
+        && output.stdout.is_empty()
+        && !line.contains('\n')
+        && line.starts_with("bwrap: Can't make overlay mount on ")
+        && line.ends_with(": Device or resource busy")
+}
+
+fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Result<Output> {
     ensure!(!overlay.layers.is_empty() && overlay.layers.len() <= 64, "between 1 and 64 folders");
     ensure!(overlay.root.is_absolute(), "the folders' place must be an absolute folder");
     // The owner's folders may be anywhere (their common parent is / as soon as one is outside the home folder). The
@@ -656,4 +687,28 @@ fn memory_file(contents: &str) -> Result<std::fs::File> {
     file.write_all(contents.as_bytes())?;
     file.rewind()?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refused_mount_is_tried_again() {
+        let output = |code, stdout: &str, stderr: &str| Output {
+            code: Some(code),
+            signal: None,
+            timed_out: false,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            output_truncated: false,
+        };
+        let refused = "bwrap: Can't make overlay mount on (null) with options upperdir=/proc/self/fd/6: Device or resource busy\n";
+        assert!(still_busy(&output(1, "", refused)));
+        // A command that ran is never run twice, whatever it says.
+        assert!(!still_busy(&output(1, "did something\n", refused)));
+        assert!(!still_busy(&output(1, "", &format!("made a change\n{refused}"))));
+        assert!(!still_busy(&output(0, "", refused)));
+        assert!(!still_busy(&output(1, "", "cp: Device or resource busy\n")));
+    }
 }

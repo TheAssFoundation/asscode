@@ -1250,11 +1250,7 @@ impl AssCodeTools {
         let job = self.state.undo.parent().ok_or("no job folder")?.to_path_buf();
         // One command at a time on this turn's overlay: two at the same moment made one of them fail with "bwrap:
         // Can't make overlay mount ... busy". The second one waits for the first (run and copy-back).
-        let _one_at_a_time = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(job.join("sandbox.lock"))
-            .and_then(|lock| lock.lock().map(|()| lock))
+        let (_one_at_a_time, waited) = take_turn(&job.join("sandbox.lock"))
             .map_err(|error| format!("could not take this turn's sandbox: {error}"))?;
         let mut plan = self.sandbox_plan(&job, args.ram_scope)?;
         plan.loopback = args.private_net;
@@ -1280,6 +1276,9 @@ impl AssCodeTools {
         };
         audit["workspace_unchanged"] = json!(unchanged);
         text.push_str(&report);
+        if let Some(waited) = waited {
+            text.push_str(&waited);
+        }
         if !self.state.local
             && !plan.network
             && !plan.loopback
@@ -3515,6 +3514,35 @@ pub fn serve_stdio(config: &Path) -> Result<()> {
     })
 }
 
+/// Wait for this turn's sandbox and leave a note saying who has it. The lock belongs to the open file, so the kernel lets
+/// go of it however the holder ends; the note is only for reading. It never holds the command, which may be private.
+/// A wait worth knowing about comes back as a sentence for the result.
+fn take_turn(path: &Path) -> std::io::Result<(fs::File, Option<String>)> {
+    use std::io::Write as _;
+    let mut lock = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut waited = None;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            let holder = fs::read_to_string(path).unwrap_or_default();
+            let asked = std::time::Instant::now();
+            lock.lock()?;
+            let secs = asked.elapsed().as_secs();
+            if secs >= 1 {
+                waited = Some(format!(
+                    "\n[waited {secs} s for another sandbox command of this turn ({}); they run one at a time]\n",
+                    holder.trim()
+                ));
+            }
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    lock.set_len(0)?;
+    writeln!(lock, "process {}, started at {now}", std::process::id())?;
+    Ok((lock, waited))
+}
+
 #[cfg(test)]
 mod search_timing {
     use super::*;
@@ -3626,6 +3654,49 @@ mod bash_apply {
             assert_eq!(written?, "$HOME ${USER} *");
             assert!(!ws.path().join("result").exists());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_second_command_waits_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sandbox.lock");
+        let (first, waited) = super::take_turn(&path).unwrap();
+        assert_eq!(waited, None);
+        let other = path.clone();
+        let second = std::thread::spawn(move || super::take_turn(&other).unwrap().1);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        drop(first);
+        let waited = second.join().unwrap().expect("a wait of over a second is reported");
+        assert!(waited.contains(&format!("process {}", std::process::id())), "{waited}");
+    }
+
+    /// AC-24: commands one right after the other, and several at once, all run. The kernel frees an overlay a moment
+    /// after its command ended, and the next one used to be refused with "Device or resource busy".
+    #[test]
+    fn sandbox_commands_never_collide() -> Result<()> {
+        let ws = tempfile::tempdir()?;
+        fs::write(ws.path().join("kept"), "x")?;
+        let state = tempfile::tempdir()?;
+        let tools = tools_over(ws.path(), state.path());
+        let job = tempfile::tempdir()?;
+        let plan = tools.sandbox_plan(job.path(), None).map_err(anyhow::Error::msg)?;
+        // a process left behind holds the overlay a little longer than its command
+        for round in 0..25 {
+            let result = plan.run("test -e kept; echo ran", Duration::from_secs(20), None)?;
+            assert!(result.success() && result.stdout == "ran\n", "round {round}: {result:?}");
+        }
+        let failed: Vec<_> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..6)
+                .map(|_| scope.spawn(|| plan.run("sleep 0.2; echo ran", Duration::from_secs(20), None)))
+                .collect();
+            runs.into_iter()
+                .map(|run| run.join().unwrap())
+                .filter(|run| !matches!(run, Ok(r) if r.stdout == "ran\n"))
+                .collect()
+        });
+        remove_overlay(job.path());
+        assert!(failed.is_empty(), "{failed:?}");
         Ok(())
     }
 

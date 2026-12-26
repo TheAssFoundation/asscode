@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-26 · 1.0.36-1: sandbox commands never collide (AC-24)
+
+**Stage:** committed locally, package built; installed only if `pacman -Q asscode` says 1.0.36-1. Not pushed.
+
+**Done:** the sandbox waits out the kernel's late release of an overlay; the turn's lock carries a note about its holder. See BACKLOG AC-24. **Checked:** Clippy, all workspace tests, `qualify --tools-only` on the build.
+
+**Trap:** `asscode qualify` writes `~/.local/share/asscode/qualification.json` for whatever binary runs it. For a test build set `XDG_DATA_HOME` to a scratch folder, or the installed AssCode has to be checked again (happened once, repaired).
+
+**Next:** owner installs with `dist/never-collide/install.sh`, restarts AssCode; then two parallel calls in a chat.
+
 ## 2026-12-26 · 1.0.35-1: sandbox friction round (AC-21 to AC-29), folders anywhere
 
 **Stage:** source committed locally, package built; installed only if `pacman -Q asscode` says 1.0.35-1. Not pushed.
