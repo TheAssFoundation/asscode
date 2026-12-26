@@ -1179,9 +1179,9 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
                     Ok(output) if output.status.success() => {
                         // Prove the web tools with this build before they are offered.
                         let _ = send.send(Ok("Installed. Checking the web tools…".into()));
-                        match asscode_providers::asscode_exe()
-                            .map(|exe| std::process::Command::new(exe).arg("qualify").output())
-                        {
+                        match asscode_providers::asscode_exe().map(|exe| {
+                            std::process::Command::new(exe).args(["qualify", "--live-web", "--json"]).output()
+                        }) {
                             Some(Ok(checked)) => {
                                 let summary: serde_json::Value =
                                     serde_json::from_slice(&checked.stdout).unwrap_or_default();

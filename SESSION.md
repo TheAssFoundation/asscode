@@ -1,5 +1,13 @@
 # Session
 
+## 2026-12-26 · 1.0.37-1: web search setup works again (AC-30)
+
+**Stage:** committed locally, package built; installed only if `pacman -Q asscode` says 1.0.37-1. Not pushed.
+
+**Done:** the Settings button and `--live-web` do the whole check; plain checks keep passed web tools. **Checked:** Clippy, workspace tests, tool check of the packaged program (`dist/web-check/`).
+
+**Next:** owner installs with `dist/web-check/install.sh`, restarts AssCode; then the Settings button once and a chat that searches.
+
 ## 2026-12-26 · 1.0.36-1: sandbox commands never collide (AC-24)
 
 **Stage:** committed locally, package built; installed only if `pacman -Q asscode` says 1.0.36-1. Not pushed.

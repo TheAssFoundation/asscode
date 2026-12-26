@@ -171,17 +171,15 @@ fn run() -> Result<()> {
             return asscode_mcp::qualify::serve_candidate(Path::new(config));
         }
         [action, options @ ..] if action == "qualify" => {
-            let usage = "usage: asscode qualify [--tools-only | --for claude|openai|ollama] [--json | --rows]";
+            let usage =
+                "usage: asscode qualify [--tools-only | --for claude|openai|ollama] [--live-web] [--json | --rows]";
             let (mut tools_only, mut json_out, mut rows, mut only) = (false, false, false, None);
             let mut live_web = false;
             let mut options = options.iter();
             while let Some(flag) = options.next() {
                 match flag.to_str().unwrap_or_default() {
                     "--tools-only" => tools_only = true,
-                    "--live-web" => {
-                        live_web = true;
-                        tools_only = true;
-                    }
+                    "--live-web" => live_web = true,
                     "--json" => json_out = true,
                     "--rows" => rows = true,
                     "--for" => {

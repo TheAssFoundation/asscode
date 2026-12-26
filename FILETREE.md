@@ -110,4 +110,5 @@ asscode/
 - dist/ram-scope/: evidence for the larger RAM sandbox (run.log, test logs, bench.log, old-limits.log); local, not in git
 - packaging/release-notes/v1.0.35-1.md: release notes, less friction in the sandbox
 - packaging/release-notes/v1.0.36-1.md  # 1.0.36: sandbox commands never collide
+- packaging/release-notes/v1.0.37-1.md  # 1.0.37: web search setup works again
 - dist/root-folders/: logs and install script of 1.0.35-1; local, not in git

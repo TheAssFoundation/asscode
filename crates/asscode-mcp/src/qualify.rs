@@ -353,6 +353,14 @@ pub fn current_tools(exe: &Path) -> Option<Record> {
 pub fn run_with_progress(exe: &Path, progress: Option<Progress<'_>>) -> Result<Record> {
     run_suite(exe, progress, false)
 }
+fn carry_web(tools: &mut BTreeMap<String, ToolReport>, before: Option<Record>) {
+    for (name, report) in before.into_iter().flat_map(|record| record.tools) {
+        if crate::OPTIONAL_TOOLS.contains(&name.as_str()) && report.passed {
+            tools.entry(name).or_insert(report);
+        }
+    }
+}
+
 pub fn run_suite(exe: &Path, progress: Option<Progress<'_>>, live_web: bool) -> Result<Record> {
     let fixture = fixture()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
@@ -376,6 +384,11 @@ pub fn run_suite(exe: &Path, progress: Option<Progress<'_>>, live_web: bool) -> 
         })
         .collect();
     let binary = digest(exe)?;
+    let mut tools: BTreeMap<String, ToolReport> = tools;
+    if !web && crate::web_helper().is_some() {
+        // A check without the internet part must not take the web tools away again from the build that passed it.
+        carry_web(&mut tools, load().filter(|record| record.binary == binary));
+    }
     // CLI results only carry over when they were proven with this very build.
     let clis = load()
         .map(|record| record.clis)
@@ -2727,4 +2740,26 @@ pub fn serve_candidate(config: &Path) -> Result<()> {
         service.waiting().await?;
         anyhow::Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(passed: bool) -> ToolReport {
+        ToolReport { passed, ..Default::default() }
+    }
+
+    #[test]
+    fn a_plain_check_keeps_only_web_tools_that_passed() {
+        let mut before = Record::default();
+        for (name, passed) in [("web_search", true), ("web_fetch", false), ("bash", true)] {
+            before.tools.insert(name.into(), report(passed));
+        }
+        let mut tools = BTreeMap::from([("read_file".to_string(), report(true))]);
+        carry_web(&mut tools, Some(before));
+        assert_eq!(tools.keys().collect::<Vec<_>>(), ["read_file", "web_search"]);
+        carry_web(&mut tools, None);
+        assert_eq!(tools.len(), 2);
+    }
 }
