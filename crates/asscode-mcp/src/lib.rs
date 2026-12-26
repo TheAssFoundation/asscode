@@ -355,6 +355,11 @@ pub struct BashArgs {
         description = "Optional RAM sandbox: build (8 processor threads, 32 GiB memory cap, 24 GiB private /tmp), small (2 threads, 1 GiB, 8 GiB /tmp) or vm (build plus owner-enabled /dev/kvm). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
     )]
     pub ram_scope: Option<RamScope>,
+    #[schemars(
+        description = "Give the sandbox a network of its own with only loopback (127.0.0.1): programs in it may listen and connect to each other (test servers, nested compositors), and nothing reaches the machine's network or the internet. Use it for tests that open sockets. Not with desktop."
+    )]
+    #[serde(default)]
+    pub private_net: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -413,6 +418,32 @@ pub struct SandboxPlan {
     ram_scope: Option<RamScope>,
     hidden_protected: Vec<String>,
     hidden_secrets: usize,
+    /// A network of its own with only loopback (bash's private_net).
+    #[serde(default)]
+    loopback: bool,
+    /// This chat's or job's folder in RAM, shown at /ram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ram_dir: Option<PathBuf>,
+}
+
+/// Where chats and jobs keep build output between calls: RAM, one folder each, never the drive.
+fn ram_base() -> PathBuf {
+    PathBuf::from(format!("/dev/shm/asscode-{}", unsafe { libc::getuid() }))
+}
+
+/// A RAM folder nobody has used for this long is removed (also gone at a reboot).
+const RAM_IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// Remove the RAM folders of chats and jobs that have not used theirs for half an hour.
+fn sweep_ram(own: Option<&Path>) {
+    for entry in fs::read_dir(ram_base()).into_iter().flatten().flatten() {
+        let dir = entry.path();
+        let used = fs::metadata(dir.join(".used")).or_else(|_| fs::metadata(&dir)).and_then(|meta| meta.modified());
+        let idle = used.ok().and_then(|at| at.elapsed().ok()).is_some_and(|idle| idle > RAM_IDLE);
+        if idle && Some(dir.as_path()) != own && fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 impl SandboxPlan {
@@ -435,6 +466,23 @@ impl SandboxPlan {
                 mask: folder.mask.as_deref(),
             })
             .collect();
+        // While the command runs its RAM folder counts as in use (a long background build is not swept away).
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        if let Some(ram) = self.ram_dir.clone() {
+            let running = std::sync::Arc::clone(&running);
+            std::thread::spawn(move || {
+                while running.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = fs::write(ram.join(".used"), []);
+                    for _ in 0..600 {
+                        if !running.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            });
+        }
+        let _done = Finally(Some(move || running.store(false, std::sync::atomic::Ordering::Relaxed)));
         asscode_sandbox::run_shell(
             &asscode_sandbox::Overlay {
                 root: &self.root,
@@ -446,10 +494,23 @@ impl SandboxPlan {
                 gpu: self.gpu,
                 ram_scope: self.ram_scope,
                 log_dir,
+                loopback: self.loopback,
+                ram_dir: self.ram_dir.as_deref().filter(|dir| dir.is_dir()),
             },
             command,
             timeout,
         )
+    }
+}
+
+/// Runs its closure when it goes out of scope.
+struct Finally<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for Finally<F> {
+    fn drop(&mut self) {
+        if let Some(run) = self.0.take() {
+            run();
+        }
     }
 }
 
@@ -919,7 +980,45 @@ impl AssCodeTools {
             ram_scope: None,
             hidden_protected,
             hidden_secrets,
+            loopback: false,
+            ram_dir: self.ram_dir(),
         })
+    }
+
+    /// This chat's or job's folder in RAM (made on first use; None where /dev/shm is not RAM).
+    fn ram_dir(&self) -> Option<PathBuf> {
+        let name: String = self
+            .state
+            .scope
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .take(80)
+            .collect();
+        if name.is_empty() {
+            return None;
+        }
+        let base = ram_base();
+        let dir = base.join(name);
+        let private = |path: &Path| {
+            fs::create_dir(path)
+                .or_else(|error| if error.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(error) })?;
+            fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        };
+        private(&base).ok()?;
+        private(&dir).ok()?;
+        // Ours, a real folder, and really RAM: anything else is not used.
+        let meta = fs::symlink_metadata(&dir).ok()?;
+        let tmpfs = fs::read_to_string("/proc/mounts").is_ok_and(|mounts| {
+            mounts
+                .lines()
+                .any(|line| line.split(' ').nth(1) == Some("/dev/shm") && line.split(' ').nth(2) == Some("tmpfs"))
+        });
+        if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } || !tmpfs {
+            return None;
+        }
+        let _ = fs::write(dir.join(".used"), []);
+        sweep_ram(Some(&dir));
+        Some(dir)
     }
 
     /// Bring a finished command's changes back into the owner's folders through the write_file checks (each one an
@@ -943,8 +1042,25 @@ impl AssCodeTools {
         let mut applied = Vec::new();
         let mut skipped = Vec::new();
         let mut held_back = 0usize;
+        // Git-ignored files a person reads (a review page, a picture, a log, a script) come back like any other
+        // change; ignored build output stays in the sandbox. A command that makes more of them than a person reads
+        // is producing build output.
+        let evidence: std::collections::HashSet<&str> = {
+            let found: Vec<&str> = changes
+                .iter()
+                .filter(|(index, change)| {
+                    ignored.contains(&change.path)
+                        && !sandbox_only.iter().any(|glob| glob.is_match(&change.path))
+                        && is_evidence(&folders[*index], change)
+                })
+                .map(|(_, change)| change.path.as_str())
+                .collect();
+            if found.len() <= EVIDENCE_LIMIT { found.into_iter().collect() } else { Default::default() }
+        };
         for (index, change) in &changes {
-            if ignored.contains(&change.path) || sandbox_only.iter().any(|glob| glob.is_match(&change.path)) {
+            if (ignored.contains(&change.path) && !evidence.contains(change.path.as_str()))
+                || sandbox_only.iter().any(|glob| glob.is_match(&change.path))
+            {
                 held_back += 1; // stays in the overlay for the rest of the job
                 continue;
             }
@@ -962,6 +1078,17 @@ impl AssCodeTools {
                         .and_then(|bytes| self.store_checked_up_to(&change.path, |_| Ok(bytes), BASH_FILE_LIMIT))
                         .map(|stored| match stored {
                             Stored::Written { bytes, seq, .. } => {
+                                // A script the command made executable (or a file it took that away from) keeps
+                                // that: the checked write only carries the contents.
+                                if let (Ok(made), Ok(now)) = (fs::metadata(source), fs::metadata(ws.join(&change.path)))
+                                    && made.mode() & 0o111 != now.mode() & 0o111
+                                {
+                                    let mode = (now.mode() & 0o666) | (made.mode() & 0o111);
+                                    let _ = fs::set_permissions(
+                                        ws.join(&change.path),
+                                        std::os::unix::fs::PermissionsExt::from_mode(mode),
+                                    );
+                                }
                                 format!(
                                     "{} {} ({bytes} bytes, checkpoint {seq})",
                                     if change.existed { "M" } else { "A" },
@@ -1082,6 +1209,9 @@ impl AssCodeTools {
         if args.desktop && args.ram_scope.is_some() {
             return Err("ram_scope is a sandbox option; omit desktop to use it".into());
         }
+        if args.desktop && args.private_net {
+            return Err("private_net is a sandbox option; omit desktop to use it".into());
+        }
         if self.state.local && (args.desktop || args.background || args.ram_scope.is_some()) {
             return Err("Local tools only allow foreground sandbox commands".into());
         }
@@ -1104,6 +1234,7 @@ impl AssCodeTools {
                     desktop: args.desktop,
                     ram_scope: args.ram_scope,
                     timeout_secs: args.timeout_secs,
+                    private_net: args.private_net,
                 };
                 &with_id
             }
@@ -1117,7 +1248,16 @@ impl AssCodeTools {
             return self.run_on_desktop(&args.command, timeout);
         }
         let job = self.state.undo.parent().ok_or("no job folder")?.to_path_buf();
-        let plan = self.sandbox_plan(&job, args.ram_scope)?;
+        // One command at a time on this turn's overlay: two at the same moment made one of them fail with "bwrap:
+        // Can't make overlay mount ... busy". The second one waits for the first (run and copy-back).
+        let _one_at_a_time = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(job.join("sandbox.lock"))
+            .and_then(|lock| lock.lock().map(|()| lock))
+            .map_err(|error| format!("could not take this turn's sandbox: {error}"))?;
+        let mut plan = self.sandbox_plan(&job, args.ram_scope)?;
+        plan.loopback = args.private_net;
         let started = SystemTime::now();
         let output = plan
             .run(&args.command, timeout, None)
@@ -1140,7 +1280,12 @@ impl AssCodeTools {
         };
         audit["workspace_unchanged"] = json!(unchanged);
         text.push_str(&report);
-        if !self.state.local && !plan.network && !success && needs_network(&output.stdout, &output.stderr) {
+        if !self.state.local
+            && !plan.network
+            && !plan.loopback
+            && !success
+            && needs_network(&output.stdout, &output.stderr)
+        {
             // Ask the owner (the desktop shows the question) and wait a little for the answer.
             let store = &self.state.store;
             let answer = asscode_store::settings::request(store, "network", &written).ok().map(|id| {
@@ -1190,17 +1335,29 @@ impl AssCodeTools {
         let store = &self.state.store;
         let jobs = background::jobs_dir(store);
         fs::create_dir_all(&jobs).map_err(|error| error.to_string())?;
+        // A full house is a queue, not a refusal: the job waits its turn and starts by itself.
         let running = background::running(store);
-        if running.len() >= background::MAX_RUNNING {
+        let ahead = background::queued(store).len();
+        let wait_in_line = running.len() >= background::MAX_RUNNING || ahead > 0;
+        if wait_in_line && ahead >= background::MAX_QUEUED {
             return Err(format!(
-                "{} background jobs are already running; wait for one or use bash_job action list to see your jobs",
+                "{} background jobs are running and {ahead} are waiting; wait for one or use bash_job action list",
                 running.len()
             ));
         }
         let id = background::new_id();
         let dir = jobs.join(&id);
-        let plan = if args.desktop { None } else { Some(self.sandbox_plan(&dir, args.ram_scope)?) };
+        let plan = if args.desktop {
+            None
+        } else {
+            let mut plan = self.sandbox_plan(&dir, args.ram_scope)?;
+            plan.loopback = args.private_net;
+            Some(plan)
+        };
         fs::create_dir_all(dir.join("log")).map_err(|error| error.to_string())?;
+        if wait_in_line {
+            fs::write(dir.join("queued"), []).map_err(|error| error.to_string())?;
+        }
         let mut spec = background::Spec {
             id: id.clone(),
             command: args.command.clone(),
@@ -1430,6 +1587,36 @@ fn is_binary_name(path: &str) -> bool {
 }
 
 /// Unreal build folders, kept in the bash sandbox for an Unreal project without git.
+/// Git-ignored files with these endings are things a person reads or runs, not build output: they come back.
+const EVIDENCE_ENDINGS: [&str; 22] = [
+    "html", "md", "txt", "log", "csv", "json", "png", "jpg", "jpeg", "webp", "gif", "svg", "mp4", "webm", "sh", "py",
+    "patch", "diff", "sha256", "pdf", "tsv", "toml",
+];
+/// More ignored files than this from one command is a build, not evidence.
+const EVIDENCE_LIMIT: usize = 60;
+/// A folder holding one of these is a build tree (Cargo's target, a CMake or Ninja build folder).
+const BUILD_TREE_MARKERS: [&str; 4] = ["CACHEDIR.TAG", "CMakeCache.txt", "build.ninja", ".ninja_log"];
+
+/// A git-ignored change that is evidence: a readable kind of file, not too large, not inside a build tree.
+fn is_evidence(folder: &SandboxFolder, change: &OverlayChange) -> bool {
+    let Some(source) = &change.source else { return false };
+    let path = Path::new(&change.path);
+    let readable = path
+        .extension()
+        .and_then(|ending| ending.to_str())
+        .is_some_and(|ending| EVIDENCE_ENDINGS.contains(&ending.to_ascii_lowercase().as_str()));
+    if !readable || fs::metadata(source).map_or(true, |meta| meta.len() > BASH_FILE_LIMIT as u64) {
+        return false;
+    }
+    let Ok(inner) = path.strip_prefix(&folder.root) else { return false };
+    !inner.ancestors().skip(1).any(|dir| {
+        dir.file_name().is_some_and(|name| scan::BUILD_FOLDER_NAMES.iter().any(|build| name == *build))
+            || BUILD_TREE_MARKERS.iter().any(|marker| {
+                folder.real.join(dir).join(marker).exists() || folder.upper.join(dir).join(marker).exists()
+            })
+    })
+}
+
 const ALWAYS_SANDBOX_ONLY: [&str; 10] = [
     "**/__pycache__/**",
     "**/*.pyc",
@@ -2384,10 +2571,14 @@ impl AssCodeTools {
     }
 
     #[tool(
-        description = "Validate multiple exact edits together. action preview or apply, edits [{path, old_text, new_text, replace_all?}] in order; empty old_text creates a new file. Unified diff; undo with action undo and group in this attempt. Rule files need a separate proposal."
+        description = "Validate multiple exact edits together. action preview or apply, edits [{path, old_text, new_text, replace_all?}] in order; empty old_text creates a new file. Unified diff; undo with action undo and group in this attempt. Rule files need a separate proposal. action commit with paths and message makes a git commit of exactly those paths in their repository (hooks off, not pushed, not covered by Undo): use it instead of a desktop shell for commits."
     )]
     fn patch_files(&self, Parameters(args): Parameters<patch::PatchArgs>) -> Result<CallToolResult, McpError> {
-        let log = json!({"action":args.action, "group":args.group, "paths":args.edits.iter().map(|e| &e.path).collect::<Vec<_>>()});
+        let log = if args.action == "commit" {
+            json!({"action": "commit", "paths": args.paths, "message": args.message})
+        } else {
+            json!({"action":args.action, "group":args.group, "paths":args.edits.iter().map(|e| &e.path).collect::<Vec<_>>()})
+        };
         self.finish("patch_files", log, self.patch(&args).map_err(|e| format!("{e:#}")))
     }
 
@@ -2535,7 +2726,7 @@ impl AssCodeTools {
     }
 
     #[tool(
-        description = "Run any bash command line (pipes, scripts, builds, tests, git, sed...) in AssCode's sandbox: an overlay of the workspace without protected paths, no home folder, read-only system, its own process space, network only if the owner switched it on. Afterwards every file it created, changed or deleted in the workspace is applied back through the same checks as write_file (protected paths refused; new symbolic links not put into the real folders; files changed meanwhile left alone; git-ignored output such as build folders not copied back), and each applied change can be undone by the owner. Returns the real exit status, output and the list of applied changes. With desktop: true the command runs on the owner's real desktop instead (see that parameter): use it only for what the sandbox cannot do, such as starting the Unreal editor through its guard. Every command gets $ASSCODE_ACTION_ID, an id that stays the same when the command is repeated after an interruption: send it as the idempotency key with any request that changes something at an outside service."
+        description = "Run any bash command line (pipes, scripts, builds, tests, git, sed...) in AssCode's sandbox: an overlay of the workspace without protected paths, no home folder, read-only system, its own process space, network only if the owner switched it on. Afterwards every file it created, changed or deleted in the workspace is applied back through the same checks as write_file (protected paths refused; new symbolic links not put into the real folders; files changed meanwhile left alone; git-ignored build output not copied back, but ignored pages, pictures, logs and scripts are), and each applied change can be undone by the owner. Returns the real exit status, output and the list of applied changes. With desktop: true the command runs on the owner's real desktop instead (see that parameter): use it only for what the sandbox cannot do, such as starting the Unreal editor through its guard. Every command gets $ASSCODE_ACTION_ID, an id that stays the same when the command is repeated after an interruption: send it as the idempotency key with any request that changes something at an outside service."
     )]
     fn bash(&self, Parameters(args): Parameters<BashArgs>) -> Result<CallToolResult, McpError> {
         let mut log = json!({"command": args.command.chars().take(500).collect::<String>(),
@@ -2724,6 +2915,16 @@ impl AssCodeTools {
             let Some(done) = done else {
                 if background::runner(&dir).is_none() {
                     return Err(format!("background job {}{context} ended without recording a result", args.id));
+                }
+                if dir.join("queued").exists() {
+                    let ahead = background::queued(&self.state.store).iter().take_while(|id| **id != args.id).count();
+                    return Ok(format!(
+                        "background job {}{context} is waiting for a free slot ({} of {} slots busy on this machine, \
+                         {ahead} job(s) ahead of it). It starts by itself; its time limit counts from then.",
+                        args.id,
+                        background::running(&self.state.store).len(),
+                        background::MAX_RUNNING
+                    ));
                 }
                 let tail = background::output_tail(&dir, 6000);
                 let elapsed = now().saturating_sub(spec.started);
@@ -3409,7 +3610,7 @@ mod bash_apply {
                 test ! -w /run/asscode-scope/cgroup.procs
                 grep -qx "$$" /run/asscode-scope/cgroup.procs
                 test "$(df -B1 --output=size /tmp/opencode | tail -1)" -eq "$TMP_SIZE"
-                test "$CARGO_TARGET_DIR" = /tmp/opencode/cargo-target
+                test "$CARGO_TARGET_DIR" = /ram/cargo-target && test -w /ram
                 test "$MAKEFLAGS" = "-j$ASSCODE_JOBS" && test "$CARGO_BUILD_JOBS" = "$ASSCODE_JOBS"
                 test "$ASSCODE_JOBS" = "$JOBS"
                 test ! -e /tmp/opencode/marker

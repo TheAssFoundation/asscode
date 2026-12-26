@@ -1141,8 +1141,12 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
              - Projects keep their own instructions: before working in a project folder, read its AGENTS.md, CLAUDE.md or \
              README and use the scripts, pipelines and checks it documents instead of writing new ones.\n\
              - Sandboxed bash runs at the folders' real paths ({}; /workspace links there), so absolute paths in scripts, project \
-             files and logs work. It starts in that folder. Each sandbox gets a fresh, empty /tmp: keep anything a \
-             later call needs in a project folder (or do the whole job in one call or one background job). Debuggers \
+             files and logs work. It starts in that folder. Each sandbox gets a fresh, empty /tmp; /ram is a \
+             folder in RAM that stays from one call to the next (removed after 30 idle minutes): build there, never in the \
+             project folder on the drive (CARGO_TARGET_DIR already points to /ram/cargo-target). Git-ignored pages, \
+             pictures, logs and scripts a command writes come back to the folders; other ignored output stays in the \
+             sandbox. Tests that open sockets: bash with private_net: true (loopback only, listening allowed). Commit \
+             with patch_files action commit (paths, message); the sandbox never writes .git. Debuggers \
              cannot attach (ptrace is blocked); use logs, LD_DEBUG and the program's own crash output instead.\n\
              - To search, use search_files (it pages long results with max_results and offset, files_only for an overview, \
              and skips build output and dependencies unless the glob names them) or rg in bash; avoid grep -r over whole \
@@ -1181,6 +1185,13 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
              marked (Recommended). Do not ask about things you can find out with the tools, and do not ask the same \
              question twice.",
         );
+        if let Some(changes) = recent_package_changes(Path::new("/var/log/pacman.log"), std::time::SystemTime::now()) {
+            given.text.push_str(&format!(
+                "\n\n# Packages changed on this machine lately\nFrom the package manager's log, newest last (the owner or \
+                 another session may have installed something since you last looked; check before saying what is or \
+                 is not installed):\n{changes}"
+            ));
+        }
         if asscode_store::settings::load(&access.store).session_logs {
             given.text.push_str(
                 "\n\n# Session log files\nWhen your work changes files in a project, keep two files in the project's root up to \
@@ -2753,4 +2764,75 @@ else:
     fs::write(root.join("wrong"), "")?;
     assert!(call("wrong", &s).is_err());
     Ok(())
+}
+
+/// The last package installs, upgrades and removals (at most 15, from the last two days) as pacman logged them, or
+/// None where there is no such log or nothing recent. Read from the end of the file only.
+fn recent_package_changes(log: &Path, now: std::time::SystemTime) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(log).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(256 * 1024))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(256 * 1024).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // Dates of today, yesterday and the day before (and tomorrow, for clocks east of UTC), as the log writes them.
+    let today = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64 / 86_400;
+    let dates: Vec<String> = (-2..=1).map(|offset| civil_date(today + offset)).collect();
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter_map(|line| {
+            let (stamp, rest) = line.strip_prefix('[')?.split_once("] [ALPM] ")?;
+            let change = ["installed ", "upgraded ", "removed ", "downgraded ", "reinstalled "]
+                .iter()
+                .any(|kind| rest.starts_with(kind));
+            (change && dates.iter().any(|date| stamp.starts_with(date.as_str())))
+                .then(|| format!("- {} {}", stamp.get(..16).unwrap_or(stamp).replace('T', " "), rest.trim()))
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let skipped = lines.len().saturating_sub(15);
+    lines.drain(..skipped);
+    Some(lines.join("\n"))
+}
+
+/// Days since 1970-01-01 as YYYY-MM-DD (the proleptic Gregorian calendar; Howard Hinnant's algorithm).
+fn civil_date(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod package_change_tests {
+    use super::*;
+
+    #[test]
+    fn recent_changes_are_listed_and_old_ones_are_not() {
+        assert_eq!(civil_date(0), "1970-01-01");
+        assert_eq!(civil_date(20_813), "2026-12-26");
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("pacman.log");
+        fs::write(
+            &log,
+            "[2026-12-01T10:00:00-0500] [ALPM] upgraded old (1-1 -> 1-2)\n\
+             [2026-12-26T08:03:54-0500] [PACMAN] Running 'pacman -U x'\n\
+             [2026-12-26T08:03:55-0500] [ALPM] upgraded asscode (1.0.33-1 -> 1.0.34-1)\n\
+             [2026-12-26T08:03:56-0500] [ALPM] running 'hook.hook'...\n",
+        )
+        .unwrap();
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(20_813 * 86_400 + 50_000);
+        let changes = recent_package_changes(&log, now).unwrap();
+        assert_eq!(changes, "- 2026-12-26 08:03 upgraded asscode (1.0.33-1 -> 1.0.34-1)");
+        assert_eq!(recent_package_changes(&dir.path().join("none"), now), None);
+    }
 }

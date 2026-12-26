@@ -209,6 +209,11 @@ pub struct Overlay<'a> {
     pub ram_scope: Option<RamScope>,
     /// A writable folder at /asscode-log (a background job's output log), if any.
     pub log_dir: Option<&'a Path>,
+    /// A network of its own with only loopback (127.0.0.1): programs may listen and connect to each other, nothing
+    /// reaches the machine's network or the internet, whatever the network setting says.
+    pub loopback: bool,
+    /// A folder in RAM that outlives the call, at /ram (build output a later call of the same chat or job reuses).
+    pub ram_dir: Option<&'a Path>,
 }
 
 /// A shell command over the workspace overlay. Same isolation as `run`: no network (its own namespace plus a
@@ -250,7 +255,14 @@ pub fn run_shell(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Resu
         "sandbox timeout out of range"
     );
     ensure!(overlay.hidden_dirs.len() + overlay.hidden_files.len() <= 4096, "too many hidden paths");
-    let filter = if overlay.network { filter_allowing_network()? } else { filter()? };
+    let filter = if overlay.loopback {
+        // Its own network namespace: sockets and listening reach nothing but the sandbox itself.
+        build_filter(false, false)?
+    } else if overlay.network {
+        filter_allowing_network()?
+    } else {
+        filter()?
+    };
     // The runner owns the slot until it reaps the job, including on timeout and cancellation.
     let (mut command, _ram_slot) = match overlay.ram_scope {
         Some(scope) => {
@@ -308,7 +320,9 @@ pub fn run_shell(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Resu
         // Builds go to RAM, never into the workspace overlay on the drive, and start as many jobs as the scope
         // has threads (the programs would otherwise count every thread of the machine).
         let jobs = scope.threads().to_string();
-        command.args(["--setenv", "CARGO_TARGET_DIR", "/tmp/opencode/cargo-target"]);
+        if overlay.ram_dir.is_none() {
+            command.args(["--setenv", "CARGO_TARGET_DIR", "/tmp/opencode/cargo-target"]);
+        }
         command.args(["--setenv", "CARGO_BUILD_JOBS", &jobs, "--setenv", "CMAKE_BUILD_PARALLEL_LEVEL", &jobs]);
         command.args(["--setenv", "MAKEFLAGS", &format!("-j{jobs}"), "--setenv", "ASSCODE_JOBS", &jobs]);
         if scope == RamScope::Vm {
@@ -316,7 +330,13 @@ pub fn run_shell(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Resu
             command.args(["--dev-bind", "/dev/kvm", "/dev/kvm"]);
         }
     }
-    if overlay.network {
+    if let Some(ram) = overlay.ram_dir {
+        ensure!(ram.is_absolute() && ram.is_dir(), "the RAM folder must exist");
+        // Build output never lands in the owner's folders on the drive, in any sandbox, and the next call finds it.
+        command.arg("--bind").arg(ram).arg("/ram");
+        command.args(["--setenv", "ASSCODE_RAM", "/ram", "--setenv", "CARGO_TARGET_DIR", "/ram/cargo-target"]);
+    }
+    if overlay.network && !overlay.loopback {
         command.args([
             "--share-net",
             "--ro-bind-try",
@@ -564,15 +584,15 @@ fn memfd(name: &str, bytes: &[u8]) -> Result<File> {
 }
 
 fn filter() -> Result<File> {
-    build_filter(true)
+    build_filter(true, true)
 }
 
 /// The same filter without the socket rules, for commands the owner allowed onto the network.
 fn filter_allowing_network() -> Result<File> {
-    build_filter(false)
+    build_filter(false, true)
 }
 
-fn build_filter(deny_network: bool) -> Result<File> {
+fn build_filter(deny_network: bool, deny_listen: bool) -> Result<File> {
     // seccomp_data starts with syscall number at byte 0 and audit arch at byte 4.
     #[cfg(target_arch = "x86_64")]
     const AUDIT_ARCH: u32 = 0xc000_003e;
@@ -604,19 +624,22 @@ fn build_filter(deny_network: bool) -> Result<File> {
         instruction(JUMP_BITS_SET, 0, 1, 0x4000_0000);
         instruction(RETURN, 0, 0, KILL);
     }
-    // listen() stays blocked even with network on: commands may connect out, never serve.
+    // listen() stays blocked on the machine's own network even with network on: commands may connect out, never
+    // serve there. In a network of its own (loopback only) listening is allowed.
     let network = [libc::SYS_socket, libc::SYS_bind, libc::SYS_connect];
-    for number in network.into_iter().filter(|_| deny_network).chain([
-        libc::SYS_listen,
-        libc::SYS_io_uring_setup,
-        libc::SYS_io_uring_enter,
-        libc::SYS_io_uring_register,
-        libc::SYS_ptrace,
-        libc::SYS_process_vm_readv,
-        libc::SYS_process_vm_writev,
-        libc::SYS_open_by_handle_at,
-        libc::SYS_bpf,
-    ]) {
+    let listen = [libc::SYS_listen];
+    for number in
+        network.into_iter().filter(|_| deny_network).chain(listen.into_iter().filter(|_| deny_listen)).chain([
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_process_vm_writev,
+            libc::SYS_open_by_handle_at,
+            libc::SYS_bpf,
+        ])
+    {
         instruction(JUMP_EQUAL, 0, 1, number as u32);
         instruction(RETURN, 0, 0, DENY);
     }

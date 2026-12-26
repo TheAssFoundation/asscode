@@ -97,7 +97,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("program");
         std::fs::copy("/usr/bin/sleep", &program).unwrap();
-        let mut running = Command::new(&program).arg("30").spawn().unwrap();
+        // Another test's child, forked while the copy was open for writing, can hold it for a moment ("Text file
+        // busy"): the kernel's own race between fork and exec, not what this test is about.
+        let mut running = (0..50)
+            .find_map(|_| match Command::new(&program).arg("30").spawn() {
+                Ok(child) => Some(child),
+                Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                }
+                Err(error) => panic!("{error}"),
+            })
+            .expect("the copy could be started");
         std::fs::copy("/usr/bin/true", dir.path().join("new")).unwrap();
         std::fs::rename(dir.path().join("new"), &program).unwrap();
         let reported = std::fs::read_link(format!("/proc/{}/exe", running.id())).unwrap();

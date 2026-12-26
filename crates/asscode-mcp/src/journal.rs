@@ -225,6 +225,7 @@ pub fn classify(tool: &str, args: &Value) -> (Class, &'static str) {
         "remember" => (Class::Repeatable, "an identical note is not saved twice"),
         "write_file" => (Class::Repeatable, "the whole file is written"),
         "edit_file" | "patch_files" if text("action") == "preview" => (Class::Repeatable, "a preview"),
+        "patch_files" if text("action") == "commit" => (Class::Check, "it creates a commit"),
         "edit_file" | "patch_files" => (Class::Check, "an edit applied twice can change the file twice"),
         "bash_job" if text("action") == "stop" => (Class::Repeatable, "stopping what has stopped changes nothing"),
         "bash_job" => (Class::Repeatable, "a status read; a job's changes are applied once"),
@@ -569,6 +570,17 @@ fn landing(entry: &Entry, place: &Place, dir: &Path) -> Landing {
     let flag = |key: &str| entry.args.get(key).and_then(Value::as_bool).unwrap_or(false);
     let sandboxed = entry.tool == "bash" && !flag("desktop") && !flag("background");
     match (entry.tool.as_str(), entry.class) {
+        ("patch_files", _) if entry.args.get("action").and_then(Value::as_str) == Some("commit") => {
+            // The same look-up as for a shell commit: the newest commit of the repository the first path is in.
+            let first = entry.args["paths"].get(0).and_then(Value::as_str).unwrap_or_default();
+            let subject = entry.args.get("message").and_then(Value::as_str).unwrap_or_default();
+            let subject = subject.lines().next().unwrap_or_default().replace(['"', '$', '`'], "");
+            let mut folder = place.workspace.join(first);
+            if !folder.is_dir() {
+                folder.pop();
+            }
+            commit_landing(&place.workspace, &format!("cd {} && git commit -m \"{subject}\"", folder.display()))
+        }
         ("edit_file" | "patch_files", _) => edit_landing(entry, place, &undo),
         ("ask_owner", _) => {
             let asked = entry.args.get("question").and_then(Value::as_str).unwrap_or_default();

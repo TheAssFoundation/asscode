@@ -21,6 +21,8 @@ use std::{
 
 /// At most this many background jobs run at once.
 pub const MAX_RUNNING: usize = 3;
+/// And this many wait for a slot.
+pub const MAX_QUEUED: usize = 12;
 /// A background job's time limit: at most 6 hours in the sandbox.
 pub const MAX_SECONDS: u64 = 6 * 3600;
 /// On the owner's desktop a background job may run for a day (an eight-hour editor soak test fits).
@@ -91,9 +93,28 @@ pub fn running(store: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| !entry.path().join("done.json").exists() && runner(&entry.path()).is_some())
+        .filter(|entry| {
+            let dir = entry.path();
+            !dir.join("done.json").exists() && !dir.join("queued").exists() && runner(&dir).is_some()
+        })
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect()
+}
+
+/// Jobs waiting for a free slot, the one that asked first in front (ids are start times).
+pub fn queued(store: &Path) -> Vec<String> {
+    let mut waiting: Vec<String> = fs::read_dir(jobs_dir(store))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let dir = entry.path();
+            dir.join("queued").exists() && !dir.join("done.json").exists() && runner(&dir).is_some()
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    waiting.sort_by(|a, b| (a.len(), a.as_str()).cmp(&(b.len(), b.as_str())));
+    waiting
 }
 
 /// Start the detached runner for a job folder (its own session and process group; nothing tied to this process).
@@ -126,7 +147,7 @@ pub fn stop(dir: &Path, desktop: bool) -> bool {
     if dir.join("done.json").exists() {
         return false;
     }
-    if desktop {
+    if desktop || dir.join("queued").exists() {
         return fs::write(dir.join("stop"), []).is_ok();
     }
     let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
@@ -163,6 +184,29 @@ pub fn run_job(dir: &Path) -> anyhow::Result<()> {
     let spec: Spec = serde_json::from_slice(&fs::read(dir.join("spec.json"))?)?;
     let limit = Duration::from_secs(spec.timeout_secs.clamp(1, spec.limit()));
     let mut stopped = false;
+    // Started while every slot was busy: wait in line (first come, first served), then run as usual.
+    if let Some(store) = dir.parent().and_then(Path::parent) {
+        while dir.join("queued").exists() {
+            if dir.join("stop").exists() {
+                let ended = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+                let done = Done {
+                    code: None,
+                    signal: None,
+                    timed_out: false,
+                    stopped: true,
+                    error: "stopped while it was waiting for a free slot; it never ran".into(),
+                    ended,
+                };
+                asscode_store::storage::write_atomic(&dir.join("done.json"), &serde_json::to_vec(&done)?)?;
+                return Ok(());
+            }
+            if running(store).len() < MAX_RUNNING && queued(store).first().is_some_and(|first| *first == spec.id) {
+                fs::remove_file(dir.join("queued"))?;
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
     let authorized = |setting: fn(&asscode_store::settings::Settings) -> bool| {
         dir.parent().and_then(Path::parent).is_some_and(|store| {
             valid_id(&spec.id)

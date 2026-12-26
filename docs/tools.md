@@ -110,6 +110,20 @@ this turn or attempt; for background work collect the result first. Use `{"actio
 data: it keeps the successful invocation's desktop, RAM profile, background and timeout options, but no approval ID.
 Check it against the project, then use the normal tool. Never include secrets.
 
+### What every sandbox has
+
+- `/ram`: a folder in RAM (`/dev/shm/asscode-UID/<chat or job>`) that stays from one call to the next and is removed
+  after 30 idle minutes. `CARGO_TARGET_DIR` is `/ram/cargo-target`, so builds do not land on the drive.
+- `private_net: true` on `bash`: a network of its own with only loopback; programs may listen there. Without it,
+  listening is never allowed, and sockets only when the owner switched network on.
+- Git-ignored files with a readable ending (html, md, txt, log, json, png, jpg, svg, mp4, sh, py, patch, pdf and a few
+  more), up to 16 MiB each and at most 60 per command, come back to the folders unless they are inside a build tree
+  (a folder holding `CACHEDIR.TAG`, `CMakeCache.txt` or `build.ninja`, or one of the usual cache folders). Other ignored
+  output stays in the sandbox for later calls.
+- Commits: `{"action":"commit","paths":["src/a.rs"],"message":"..."}` to `patch_files`. Hooks off, not pushed, not
+  covered by Undo.
+- Two commands at the same moment in one chat run one after the other. Background jobs beyond three wait in a queue.
+
 ### RAM profiles
 
 Ordinary sandboxed Bash has a private 256 MiB `/tmp`. For a larger build, pass `ram_scope` to `bash`.

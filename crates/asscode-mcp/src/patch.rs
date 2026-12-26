@@ -10,6 +10,10 @@ pub struct PatchArgs {
     pub edits: Vec<EditArgs>,
     #[schemars(description = "For undo only: the group number returned by apply, in this turn/attempt")]
     pub group: Option<u32>,
+    #[schemars(description = "For commit only: the files (or folders) to commit, all in one git repository")]
+    pub paths: Option<Vec<String>>,
+    #[schemars(description = "For commit only: the commit message")]
+    pub message: Option<String>,
 }
 
 struct Target {
@@ -49,9 +53,105 @@ impl AssCodeTools {
         Ok(Target { after: before.clone().unwrap_or_default(), before })
     }
 
+    /// A git commit of exactly the named paths, made by AssCode itself in the repository those paths are in. Models
+    /// cannot write .git and the sandbox never does, so this is the one way to commit without a shell on the owner's
+    /// desktop. Hooks do not run (they are programs on the owner's machine), nothing is pushed, and a repository that
+    /// signs its commits is left to the owner.
+    fn commit(&self, paths: &[String], message: &str) -> Result<String> {
+        ensure!((1..=200).contains(&paths.len()), "give 1 to 200 paths to commit");
+        let message = message.trim();
+        ensure!(!message.is_empty() && message.len() <= 8192 && !message.contains('\0'), "give a commit message");
+        let ws = self.workspace();
+        let mut inside = Vec::new();
+        for name in paths {
+            let given = self.relative(name).map_err(anyhow::Error::msg)?;
+            ensure!(self.state.profile.in_folders(&given), "{name}: not in your folders");
+            if let Some(reason) = self.write_refusal(&given) {
+                anyhow::bail!("{name}: {reason}");
+            }
+            inside.push(given);
+        }
+        // The closest repository above the first path, inside the owner's folders.
+        let first = ws.join(&inside[0]);
+        let mut repo = None;
+        let mut dir = if first.is_dir() { Some(first.as_path()) } else { first.parent() };
+        while let Some(candidate) = dir {
+            let Ok(relative) = candidate.strip_prefix(ws) else { break };
+            if !self.state.profile.in_folders(relative) {
+                break;
+            }
+            if fs::symlink_metadata(candidate.join(".git")).is_ok() {
+                repo = Some(candidate.to_path_buf());
+                break;
+            }
+            dir = candidate.parent();
+        }
+        let repo = repo.context("the first path is not inside a git repository in your folders")?;
+        let mut names = Vec::new();
+        for (given, name) in inside.iter().zip(paths) {
+            let full = ws.join(given);
+            let relative = full.strip_prefix(&repo).ok().filter(|inner| !inner.as_os_str().is_empty());
+            let relative = relative.with_context(|| format!("{name}: not a path inside {}", repo.display()))?;
+            ensure!(
+                fs::symlink_metadata(full.join(".git")).is_err(),
+                "{name} is a repository of its own (a submodule): commit inside it, not its folder from outside"
+            );
+            names.push(relative.to_path_buf());
+        }
+        let git = |args: &[&str], more: &[PathBuf]| -> Result<std::process::Output> {
+            let mut command = std::process::Command::new("/usr/bin/git");
+            command
+                .current_dir(&repo)
+                .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .args(more)
+                .env_clear()
+                .env("PATH", "/usr/bin")
+                .env("LANG", "C.UTF-8")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(std::process::Stdio::null());
+            if let Some(home) = std::env::var_os("HOME") {
+                command.env("HOME", home);
+            }
+            Ok(command.output()?)
+        };
+        let said = |output: &std::process::Output| {
+            format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+                .trim()
+                .chars()
+                .take(2000)
+                .collect::<String>()
+        };
+        let signs = git(&["config", "--bool", "--get", "commit.gpgsign"], &[])?;
+        ensure!(
+            String::from_utf8_lossy(&signs.stdout).trim() != "true",
+            "this repository signs its commits, which needs the owner's key: commit it on the desktop"
+        );
+        let added = git(&["add", "-A", "--"], &names)?;
+        ensure!(added.status.success(), "git add: {}", said(&added));
+        let committed = git(&["commit", "-q", "-m", message, "--only", "--"], &names)?;
+        ensure!(committed.status.success(), "nothing was committed: {}", said(&committed));
+        let last = git(&["log", "-1", "--format=%h %s"], &[])?;
+        Ok(format!(
+            "committed {} in {} ({} path(s) named). Not pushed. AssCode's Undo does not cover commits; \
+             `git reset --soft HEAD~1` takes this one back.",
+            String::from_utf8_lossy(&last.stdout).trim(),
+            repo.strip_prefix(ws)
+                .ok()
+                .filter(|inner| !inner.as_os_str().is_empty())
+                .map_or_else(|| repo.display().to_string(), |inner| inner.display().to_string()),
+            names.len()
+        ))
+    }
+
     pub(super) fn patch(&self, args: &PatchArgs) -> Result<String> {
         let _guard = self.edit_lock()?;
         let undo = &self.state.undo;
+        if args.action == "commit" {
+            ensure!(args.edits.is_empty() && args.group.is_none(), "commit takes paths and a message");
+            return self.commit(args.paths.as_deref().unwrap_or_default(), args.message.as_deref().unwrap_or_default());
+        }
+        ensure!(args.paths.is_none() && args.message.is_none(), "paths and message belong to action commit");
         if args.action == "undo" {
             ensure!(args.edits.is_empty(), "undo takes only a group");
             let group = args.group.context("give the group number returned by apply")?;

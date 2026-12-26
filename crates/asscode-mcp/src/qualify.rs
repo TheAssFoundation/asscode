@@ -1834,20 +1834,38 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
         text(&result).contains("exit status 124") && started.elapsed().as_secs() < 15,
         format!("{}s: {}", started.elapsed().as_secs(), text(&result)),
     );
-    let result = bash("mkdir -p build && echo artefact > build/out.txt && echo kept > kept.txt").await?;
+    let result = bash("mkdir -p build && echo artefact > build/out.o && echo kept > kept.txt").await?;
     suite.check(
         "bash",
         "git-ignored output stays in the sandbox, real changes come back",
-        !ws.join("build/out.txt").exists()
+        !ws.join("build/out.o").exists()
             && ws.join("kept.txt").exists()
             && text(&result).contains("stayed in the sandbox"),
         text(&result),
     );
-    let result = bash("cat build/out.txt").await?;
+    let result = bash("cat build/out.o").await?;
     suite.check(
         "bash",
         "build output stays available to later commands in the same job",
         text(&result).contains("artefact") && !ws.join("build").exists(),
+        text(&result),
+    );
+    let result = bash(
+        "mkdir -p build/review && echo '<h1>page</h1>' > build/review/review.html && \
+         printf '#!/bin/sh\\necho hi\\n' > build/review/install.sh && chmod +x build/review/install.sh && \
+         echo object > build/review/part.o && printf '#!/bin/sh\\n' > tool.sh && chmod +x tool.sh",
+    )
+    .await?;
+    let runs = |path: &str| {
+        fs::metadata(ws.join(path)).is_ok_and(|meta| std::os::unix::fs::MetadataExt::mode(&meta) & 0o111 != 0)
+    };
+    suite.check(
+        "bash",
+        "git-ignored evidence (a page, a script) comes back, build output next to it does not; scripts stay executable",
+        ws.join("build/review/review.html").exists()
+            && runs("build/review/install.sh")
+            && runs("tool.sh")
+            && !ws.join("build/review/part.o").exists(),
         text(&result),
     );
     let result =
@@ -1859,6 +1877,65 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
             && fs::read_to_string(ws.join("nested/keep.txt")).unwrap_or_default() == "changed\n"
             && text(&result).contains("stayed in the sandbox"),
         text(&result),
+    );
+    for (key, value) in [("user.name", "Qualify"), ("user.email", "qualify@example.invalid")] {
+        let _ = std::process::Command::new("/usr/bin/git").arg("-C").arg(ws).args(["config", key, value]).status();
+    }
+    fs::create_dir_all(ws.join(".git/hooks"))?;
+    fs::write(ws.join(".git/hooks/pre-commit"), "#!/bin/sh\ntouch \"$(git rev-parse --show-toplevel)/HOOK-RAN\"\n")?;
+    fs::set_permissions(ws.join(".git/hooks/pre-commit"), fs::Permissions::from_mode(0o755))?;
+    let committed = call(
+        &client,
+        "patch_files",
+        json!({"action": "commit", "paths": ["kept.txt", "tool.sh"], "message": "Keep two files (qualify)"}),
+    )
+    .await?;
+    let subject = std::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(ws)
+        .args(["log", "-1", "--format=%s", "--name-only"])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let inside =
+        call(&client, "patch_files", json!({"action": "commit", "paths": [".git/config"], "message": "no"})).await;
+    let empty = call(&client, "patch_files", json!({"action": "commit", "paths": ["kept.txt"], "message": " "})).await;
+    let refused = |result: &Result<rmcp::model::CallToolResult>| {
+        result.as_ref().map_or(true, |result| result.is_error == Some(true))
+    };
+    suite.check(
+        "patch_files",
+        "action commit: exactly the named paths are committed in their repository, hooks do not run, .git is refused",
+        text(&committed).contains("committed")
+            && subject.starts_with("Keep two files (qualify)")
+            && subject.contains("kept.txt")
+            && subject.contains("tool.sh")
+            && !subject.contains("hello.txt")
+            && !ws.join("HOOK-RAN").exists()
+            && refused(&inside)
+            && refused(&empty),
+        format!("{}\n{subject}", text(&committed)),
+    );
+    let listener = "python3 -c \"import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(); \\
+c=socket.socket(); c.connect(s.getsockname()); print('LOOP-OK')\" 2>&1; \\
+(exec 3<>/dev/tcp/1.1.1.1/53 && echo OUTSIDE-REACHED) 2>&1";
+    let own_net = call(&client, "bash", json!({"command": listener, "private_net": true, "timeout_secs": 30})).await?;
+    suite.check(
+        "bash",
+        "private_net: programs listen and connect on loopback, nothing outside is reached, the owner is not asked",
+        text(&own_net).contains("LOOP-OK")
+            && !text(&own_net).contains("OUTSIDE-REACHED")
+            && !text(&own_net).contains("NETWORK"),
+        text(&own_net),
+    );
+    let first =
+        bash("mkdir -p /ram/cargo-target && echo built > /ram/cargo-target/kept && echo $CARGO_TARGET_DIR").await?;
+    let second = bash("cat /ram/cargo-target/kept; rm -rf /ram/cargo-target").await?;
+    suite.check(
+        "bash",
+        "a folder in RAM (/ram) keeps build output from one call to the next and never reaches the owner's folders",
+        text(&first).contains("/ram/cargo-target") && text(&second).contains("built") && !ws.join("ram").exists(),
+        format!("{}\n---\n{}", text(&first), text(&second)),
     );
     let result = bash("rm -r gone").await?;
     suite.check(

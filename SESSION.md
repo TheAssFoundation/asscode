@@ -1,5 +1,19 @@
 # Session
 
+## 2026-12-26 · 1.0.35-1: sandbox friction round (AC-21 to AC-29), folders anywhere
+
+**Stage:** source committed locally, package built; installed only if `pacman -Q asscode` says 1.0.35-1. Not pushed.
+
+**Done:** see BACKLOG AC-21..AC-29 and `packaging/release-notes/v1.0.35-1.md`: root `/` as the folders' place, ignored evidence comes back, execute bit, `patch_files` action commit, `private_net`, `/ram` kept between calls, one sandbox call at a time per turn, background queue, recent package changes in the instructions.
+
+**Checked:** Clippy clean, 195 workspace tests, `asscode qualify --tools-only` on the build (all tools pass, new cases included), `tests/resume_kill.py`, `tests/auto_continue.py`. Rule from AC-20: run the tool check on every build before packaging.
+
+**Not checked:** AC-24 (parallel calls) and AC-28 (queue) have no automated test.
+
+**Trap:** `asscode qualify --tools-only --rows > file` prints the failing checks with their output; without `--rows` a file only gets the JSON summary. In heredoc Python, never write a backslash-escaped quote inside a quoted string (it failed twice): use the other quote character.
+
+**Next:** owner installs, restarts AssCode; then try parallel calls, four background jobs, a second cargo build in /ram. Mesmerize PK26 (password window after polkitd restart) is a patch to cosmic-osd, separate.
+
 ## 2026-12-26 · UNFINISHED: any folder the owner adds is shared (AC-19); bash tool missing on 1.0.33-1 (AC-20)
 
 **Stage:** source edited, **not compiled, not tested, not committed**. The chat lost its `bash` tool after the owner installed 1.0.33-1, so nothing could be built.
