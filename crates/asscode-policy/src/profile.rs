@@ -126,30 +126,27 @@ impl Profile {
             let real =
                 folder.canonicalize().with_context(|| format!("the folder {} does not exist", folder.display()))?;
             ensure!(real.is_dir(), "{} is not a folder", real.display());
-            ensure!(
-                real != Path::new("/") && Some(&real) != home.as_ref(),
-                "choose specific folders, not / or your whole home folder"
-            );
-            if let Some(home) = &home {
-                for secret in [
-                    ".ssh",
-                    ".gnupg",
-                    ".password-store",
-                    ".local/share/keyrings",
-                    ".config/asscode",
-                    ".claude",
-                    ".codex",
-                    ".local/share/asscode",
-                ] {
-                    ensure!(
-                        !home.join(secret).starts_with(&real),
-                        "{} contains {secret}, which models may never see",
-                        real.display()
-                    );
-                }
-            }
-            ensure!(!path.starts_with(&real), "operator policy must be outside the folders it governs");
+            // The owner's choice is the rule: no folder is refused for what it is or what it contains (the home
+            // folder, settings, another app's folder). What keeps a wide folder safe is below, not a refusal here.
             folders.push(real);
+        }
+        // AssCode's own rules and records (this policy, its settings, its store) are not part of what a shared folder
+        // shares: inside one they are hidden, so sharing a folder never hands a model the rules it runs under.
+        let mut own = vec![path.clone()];
+        if let Some(home) = &home {
+            own.push(home.join(".config/asscode"));
+            own.push(home.join(".local/share/asscode"));
+        }
+        for (variable, inner) in [("XDG_CONFIG_HOME", "asscode"), ("XDG_DATA_HOME", "asscode")] {
+            if let Some(base) = std::env::var_os(variable).map(PathBuf::from).filter(|base| base.is_absolute()) {
+                own.push(base.join(inner));
+            }
+        }
+        for inner in own {
+            let inner = inner.canonicalize().unwrap_or(inner);
+            if folders.iter().any(|folder| inner.starts_with(folder)) && !policy.hidden.contains(&inner) {
+                policy.hidden.push(inner);
+            }
         }
         // A folder inside another one adds nothing.
         folders.sort();

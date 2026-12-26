@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-26 · UNFINISHED: any folder the owner adds is shared (AC-19); bash tool missing on 1.0.33-1 (AC-20)
+
+**Stage:** source edited, **not compiled, not tested, not committed**. The chat lost its `bash` tool after the owner installed 1.0.33-1, so nothing could be built.
+
+**Edited:** `crates/asscode-app/src/folders.rs` (`check()` no longer refuses `.config`, `.local/share`, `.claude`, `.codex`, `.mozilla`, key folders or the home folder; test `any_folder_the_owner_adds_is_shared`), `crates/asscode-policy/src/profile.rs` (loader refuses no folder; AssCode's own policy, config and store inside a shared folder go on the hidden list instead).
+
+**First step for the next session:** `asscode qualify --tools-only` on the installed 1.0.33-1 and read which bash check fails (AC-20); then `scripts/ram-cargo.sh 'cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace'` for AC-19, fix, window test with `~/.config/agents`, commit, package 1.0.34-1.
+
+**Owner rule:** a folder the owner adds is shared. Never add a refusal list for folders again; protect AssCode's own files by hiding them, not by refusing the folder.
+
 ## 2026-12-26 · 1.0.33-1: RAM sandbox with 8 threads and room for a build (AC-18)
 
 **Stage:** source committed locally, package built, not installed (password window). Not pushed.

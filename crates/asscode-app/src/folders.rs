@@ -106,28 +106,18 @@ fn save(places: &Places, mut table: toml::Table) -> Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-/// A folder the owner may hand to models: not the home folder (or one containing it), not a place for keys or
-/// settings.
-fn check(folder: &Path, home: &Path) -> Result<PathBuf> {
+/// A folder the owner hands to models. The owner's choice is the rule: every folder that exists is accepted, whatever
+/// it is (a settings folder, the home folder) and whatever it holds. Nothing here second-guesses the choice.
+fn check(folder: &Path) -> Result<PathBuf> {
     let folder = folder.canonicalize().context("could not open that folder")?;
     ensure!(folder.is_dir(), "choose a folder");
-    ensure!(
-        !home.starts_with(&folder),
-        "choose a project folder, not your home folder or one that contains it (a model would see your keys and settings)"
-    );
-    for private in [".ssh", ".gnupg", ".config", ".local/share", ".claude", ".codex", ".mozilla", ".password-store"] {
-        ensure!(
-            !folder.starts_with(home.join(private)),
-            "that folder holds private settings or keys; choose a project folder"
-        );
-    }
     Ok(folder)
 }
 
 /// Add a folder (a folder inside one already listed, or containing one, is merged sensibly by the loader: the outer one
 /// wins). Returns the policy file.
 pub fn add(places: &Places, folder: &Path) -> Result<PathBuf> {
-    let folder = check(folder, &places.home)?;
+    let folder = check(folder)?;
     let mut table = table(&places.policy)?;
     let mut folders = paths(&table, "folders");
     if folders.contains(&folder) {
@@ -226,14 +216,41 @@ mod tests {
         let (profile, _) = asscode_policy::profile::Profile::load(&policy).unwrap();
         assert_eq!(profile.workspace, home.canonicalize().unwrap(), "two folders: their common parent");
         assert!(add(&places, &games).is_err(), "no duplicates");
-        assert!(add(&places, &games.join("..")).is_err(), "never the home folder");
-        assert!(add(&places, &home.join(".ssh")).is_err(), "never keys");
+        assert!(add(&places, &dir.path().join("missing")).is_err(), "only a folder that exists");
         set_read_only(&places, &notes, true).unwrap();
         assert_eq!(list(&places).unwrap()[1], Folder { path: notes.clone(), read_only: true });
         assert_eq!(remove(&places, &notes).unwrap(), Some(policy.clone()));
         assert_eq!(list(&places).unwrap(), vec![Folder { path: games.clone(), read_only: false }]);
         assert_eq!(remove(&places, &games).unwrap(), None, "no folders: no policy");
         assert!(!policy.exists());
+    }
+
+    /// The owner's rule: a folder they add is shared, whatever it is. Settings folders, a folder inside ~/.config,
+    /// the home folder itself: none is refused. AssCode's own rules inside such a folder are hidden, not a reason to
+    /// refuse it.
+    #[test]
+    fn any_folder_the_owner_adds_is_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap().join("home");
+        for folder in [".config/agents", ".config/agent-rules/bin", ".local/share/notes", ".claude", ".ssh", "Games"] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let places = Places::under(&home);
+        for folder in [".config/agents", ".config/agent-rules", ".local/share/notes", ".claude", ".ssh"] {
+            let policy = add(&places, &home.join(folder)).unwrap_or_else(|error| panic!("{folder}: {error:#}"));
+            let (profile, _) = asscode_policy::profile::Profile::load(&policy).unwrap();
+            assert!(profile.contains(&home.join(folder)), "{folder} is shared");
+        }
+        // The whole settings folder, with AssCode's own policy inside it: shared, the policy's folder hidden.
+        let policy = add(&places, &home.join(".config")).unwrap();
+        let (profile, _) = asscode_policy::profile::Profile::load(&policy).unwrap();
+        assert!(profile.contains(&home.join(".config/agents")));
+        assert!(profile.hidden.iter().any(|hidden| policy.starts_with(hidden)), "{:?}", profile.hidden);
+        // And the home folder itself.
+        let policy = add(&places, &home).unwrap();
+        let (profile, _) = asscode_policy::profile::Profile::load(&policy).unwrap();
+        assert_eq!(profile.folders, vec![home.clone()]);
+        assert!(profile.hidden.iter().any(|hidden| policy.starts_with(hidden)));
     }
 
     #[test]
