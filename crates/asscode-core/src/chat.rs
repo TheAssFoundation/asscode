@@ -2,7 +2,8 @@
 //! a turn run in its own process through the same gates as jobs (qualification, plan limits, tools, undo).
 //!
 //! Layout: `STORE/chats/<id>/chat.json`, `messages.jsonl`, `workdir/` (the CLI's working folder, where it files the
-//! session), `turns/<n>/` (prompt, stream, tool log, checkpoints) and `running` (the turn worker's pid while busy).
+//! session), `turns/<n>/` (prompt, stream, tool log, checkpoints) and `running` (the turn worker's pid and start time
+//! while busy; left behind by a worker that was killed, which is how a cut-off turn is recognised).
 pub mod attachment;
 pub mod review;
 mod title;
@@ -170,11 +171,141 @@ fn append(store: &Path, id: &str, message: &Message) -> Result<()> {
     Ok(())
 }
 
-/// The pid of the turn worker while a turn runs (stale files from a crashed worker are ignored).
+/// When a process started, in clock ticks since boot (field 22 of `/proc/PID/stat`). None when it is gone or only
+/// waits to be reaped.
+fn started_at(pid: i32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    if fields.next()? == "Z" {
+        return None;
+    }
+    fields.nth(18)?.parse().ok()
+}
+
+/// What the `running` file says: the worker's pid and when that process started. Files written before 1.0.31 hold
+/// the pid alone.
+fn marker(store: &Path, id: &str) -> Option<(i32, Option<u64>)> {
+    let text = fs::read_to_string(dir(store, id).ok()?.join("running")).ok()?;
+    let mut words = text.split_whitespace();
+    Some((words.next()?.parse().ok()?, words.next().and_then(|word| word.parse().ok())))
+}
+
+/// The pid of the turn worker while a turn runs. A file left by a worker that is gone is ignored, also when another
+/// process has its number by now (after a new login the numbers start over).
 pub fn running(store: &Path, id: &str) -> Option<i32> {
-    let pid: i32 = fs::read_to_string(dir(store, id).ok()?.join("running")).ok()?.trim().parse().ok()?;
-    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    let (pid, started) = marker(store, id)?;
+    let alive = match started {
+        Some(started) => started_at(pid) == Some(started),
+        None => (unsafe { libc::kill(pid, 0) }) == 0,
+    };
     alive.then_some(pid)
+}
+
+/// A turn of this chat was cut off: its worker is gone without having written an answer, a refusal or a failure
+/// (the session ended under it, or it was killed). A turn the owner stopped does not count (see [`stopped`]).
+pub fn interrupted(store: &Path, id: &str) -> bool {
+    // A file without a start time is from 1.0.30 or older, which left one behind for every stopped turn: never
+    // taken as cut off.
+    marker(store, id).is_some_and(|(_, started)| started.is_some()) && running(store, id).is_none()
+}
+
+/// Every chat with a cut-off turn.
+pub fn interrupted_chats(store: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = fs::read_dir(root(store))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| interrupted(store, id))
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The owner stopped the turn (its worker has been ended by the caller): say so, and leave nothing behind that
+/// would make it look cut off.
+pub fn stopped(store: &Path, id: &str) -> Result<()> {
+    let _guard = inbox_lock(&dir(store, id)?)?;
+    let _ = fs::remove_file(dir(store, id)?.join("running"));
+    let _ = fs::remove_file(dir(store, id)?.join(CONTINUED));
+    note(store, id, "Stopped by you.")
+}
+
+/// How often in a row a cut-off turn is continued without the owner. An answer in between starts the count again.
+pub const MAX_CONTINUES: u32 = 3;
+/// File in the chat's folder: how many continuations there have been since the last answer.
+const CONTINUED: &str = "continued";
+/// File in a turn's folder: the Claude session that turn began (a first turn's session is otherwise only kept
+/// once the turn has answered).
+const SESSION_BEGUN: &str = "session-begun";
+
+/// Continue a cut-off turn: note it in the conversation and prepare a turn that tells the model what happened and
+/// to carry on. Returns that turn's number for the caller to run; None when nothing was cut off or the limit of
+/// [`MAX_CONTINUES`] is reached (then a note says so). Safe to call from several windows: one of them gets the turn.
+pub fn continue_interrupted(store: &Path, id: &str) -> Result<Option<u32>> {
+    let path = dir(store, id)?;
+    let number = {
+        let _guard = inbox_lock(&path)?;
+        if !interrupted(store, id) {
+            return Ok(None);
+        }
+        fs::remove_file(path.join("running"))?;
+        let done: u32 = fs::read_to_string(path.join(CONTINUED)).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+        if done >= MAX_CONTINUES {
+            let _ = fs::remove_file(path.join(CONTINUED));
+            note(
+                store,
+                id,
+                &format!(
+                    "Cut off again. It was continued {MAX_CONTINUES} times in a row without an answer, so it is not \
+                     continued by itself any more. Send a message to go on."
+                ),
+            )?;
+            return Ok(None);
+        }
+        let Some((cut, turn)) = turns(store, id).pop() else { return Ok(None) };
+        let mut chat = load(store, id)?;
+        // A first turn's session: the CLI has saved what it did so far, so the continuation can have it.
+        if chat.provider == Provider::Claude
+            && !chat.session.started
+            && !chat.session.fork
+            && let Ok(session) = fs::read_to_string(turn.join(SESSION_BEGUN))
+            && asscode_providers::claude_session_saved(session.trim())
+        {
+            chat.session.id = Some(session.trim().to_owned());
+            chat.session.started = true;
+            save(store, &chat)?;
+        }
+        write_atomic(&path.join(CONTINUED), (done + 1).to_string().as_bytes())?;
+        note(
+            store,
+            id,
+            &format!(
+                "Cut off: this answer was still being written when AssCode's session ended (logout, restart or a \
+                 crash). Continuing by itself ({} of {MAX_CONTINUES}).",
+                done + 1
+            ),
+        )?;
+        let asked = messages(store, id)
+            .into_iter()
+            .rev()
+            .find(|message| message.role == "you")
+            .map(|message| message.text.chars().take(20_000).collect::<String>())
+            .unwrap_or_default();
+        let prompt = format!(
+            "[AssCode, automatic] Your previous turn (turn {cut}) was cut off before you finished: the owner's desktop \
+             session ended under it (logout, restart or a crash). This is an automatic continuation, not a new request.\n\
+             - What you had written to disk is still there. The processes, sandboxes, background jobs and private \
+             /tmp folders of that turn are gone.\n\
+             - The step that was running when the cut came may be half done. Look at the real state first (the files, \
+             git status, the project's BACKLOG.md and SESSION.md, installed versions, job lists) and do not repeat a \
+             side effect before checking whether it already happened.\n\
+             - Then carry on with the interrupted work until it is finished and report as usual, saying what the cut \
+             cost, if anything.\n\nThe owner's message you were working on:\n\n{asked}"
+        );
+        prepare_turn(store, id, &prompt, &[], true)?
+    };
+    Ok(Some(number))
 }
 
 /// A chat's turns (number, folder), oldest first.
@@ -490,7 +621,8 @@ fn work(
     }
     let done = Done(chat_dir.join("running"));
     write_atomic(&chat_dir.join("run-start"), number.to_string().as_bytes())?;
-    write_atomic(&done.0, pid.to_string().as_bytes())?;
+    let born = started_at(pid as i32).map_or_else(String::new, |ticks| format!(" {ticks}"));
+    write_atomic(&done.0, format!("{pid}{born}").as_bytes())?;
     // Release explicitly while still holding the inbox lock. A concurrent fork can
     // retain the same open file description beyond the worker's last close.
     let finish = |status| -> Result<i32> {
@@ -509,6 +641,18 @@ fn work(
             let tools = chat.policy.clone().map(|policy| ToolAccess { policy, store: store.to_path_buf() });
             let job = Job { provider: chat.provider, model: chat.model.clone(), prompt, tools };
             let mut session = chat.session.clone();
+            // Should this turn be cut off, its continuation can take up the session the CLI saved so far.
+            // (Not for a review turn: a new agent's session is made and checked by the provider.)
+            if chat.provider == Provider::Claude
+                && !session.started
+                && !session.fork
+                && !turn.join("review.json").exists()
+            {
+                if session.id.is_none() {
+                    session.id = Some(asscode_providers::new_session_id()?);
+                }
+                write_atomic(&turn.join(SESSION_BEGUN), session.id.as_deref().unwrap_or_default().as_bytes())?;
+            }
             let result = run(&job, &turn, &chat_dir.join("workdir"), &mut session);
             if result.is_ok() {
                 updates::acknowledge(&pending);
@@ -552,6 +696,7 @@ fn work(
         if code != 0 {
             return finish(code);
         }
+        let _ = fs::remove_file(chat_dir.join(CONTINUED));
         if let Err(error) = crate::evidence::chat_page(store, id) {
             note(store, id, &format!("Evidence could not be archived: {error}"))?;
             return finish(4);
@@ -669,5 +814,135 @@ fn automatic_chat_followups() -> Result<()> {
         Ok("answer".into())
     })?;
     assert_eq!(recover_queued(store, &id)?.0, "z".repeat(2100));
+    Ok(())
+}
+
+/// A turn whose worker died without a word (logout, crash) is continued by a prepared turn, at most
+/// [`MAX_CONTINUES`] times in a row; a turn the owner stopped and markers of older versions are left alone.
+#[test]
+fn cut_off_turns_continue() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = tmp.path();
+    let id = create(store, Provider::Claude, None, None)?.id;
+    let path = dir(store, &id)?;
+    let first = send(store, &id, "build the thing")?;
+    assert!(!interrupted(store, &id) && continue_interrupted(store, &id)?.is_none());
+    // A worker that is gone: no process has this pid with this start time.
+    let mut gone = std::process::Command::new("/usr/bin/true").spawn()?;
+    let pid = gone.id();
+    gone.wait()?;
+    let cut = |_: &Path| fs::write(path.join("running"), format!("{pid} 1"));
+
+    // Left by 1.0.30 (pid only): not taken as cut off.
+    fs::write(path.join("running"), pid.to_string())?;
+    assert!(running(store, &id).is_none() && !interrupted(store, &id));
+    assert!(interrupted_chats(store).is_empty());
+
+    // This process is alive: a running turn, not a cut-off one.
+    let me = std::process::id() as i32;
+    fs::write(path.join("running"), format!("{me} {}", started_at(me).unwrap()))?;
+    assert_eq!((running(store, &id), interrupted(store, &id)), (Some(me), false));
+    // Same pid, another start time: a different process after a new login.
+    fs::write(path.join("running"), format!("{me} 1"))?;
+    assert!(running(store, &id).is_none() && interrupted(store, &id));
+
+    cut(store)?;
+    assert_eq!(interrupted_chats(store), std::slice::from_ref(&id));
+    let next = continue_interrupted(store, &id)?.expect("a continuation turn");
+    assert_eq!(next, first + 1);
+    assert!(!interrupted(store, &id), "the marker is gone, so a second window does not continue it too");
+    assert!(continue_interrupted(store, &id)?.is_none());
+    let prompt = fs::read_to_string(path.join("turns").join(next.to_string()).join("prompt.txt"))?;
+    assert!(prompt.contains("was cut off") && prompt.contains("build the thing"), "{prompt}");
+    let notes: Vec<String> = messages(store, &id).into_iter().map(|message| message.text).collect();
+    assert!(notes.iter().any(|text| text.contains("Continuing by itself (1 of 3)")), "{notes:?}");
+    assert_eq!(notes.iter().filter(|text| text.contains("[AssCode, automatic]")).count(), 0, "not shown as yours");
+
+    // Cut off again and again without an answer: three continuations, then it waits for the owner.
+    cut(store)?;
+    assert!(continue_interrupted(store, &id)?.is_some());
+    cut(store)?;
+    assert!(continue_interrupted(store, &id)?.is_some());
+    cut(store)?;
+    assert!(continue_interrupted(store, &id)?.is_none());
+    assert!(messages(store, &id).last().unwrap().text.starts_with("Cut off again."));
+    assert!(!interrupted(store, &id));
+
+    // An answer starts the count again.
+    let turn = send(store, &id, "go on")?;
+    assert_eq!(work(store, &id, turn, |_, _, _, _| Ok("answer".into()))?, 0);
+    assert!(!path.join("running").exists() && !path.join(CONTINUED).exists());
+    cut(store)?;
+    assert!(continue_interrupted(store, &id)?.is_some());
+    assert!(messages(store, &id).last().unwrap().text.contains("(1 of 3)"));
+
+    // The owner's Stop: nothing looks cut off afterwards.
+    cut(store)?;
+    stopped(store, &id)?;
+    assert!(!interrupted(store, &id) && continue_interrupted(store, &id)?.is_none());
+    assert_eq!(messages(store, &id).last().unwrap().text, "Stopped by you.");
+    Ok(())
+}
+
+/// The real thing: a turn worker (another process) is killed in the middle of its answer, as a logout does. The
+/// chat is seen as cut off, continued, and the continuation's answer ends up in the conversation.
+#[test]
+fn a_killed_worker_is_continued() -> Result<()> {
+    if let Some(store) = std::env::var_os("ASSCODE_CUT_OFF_CHILD") {
+        let store = PathBuf::from(store);
+        let id = fs::read_to_string(store.join("id"))?;
+        // An answer that never comes: the parent kills this process while it "works".
+        work(&store, &id, 1, |_, turn, _, _| {
+            fs::write(turn.join("half-done"), "the model was here")?;
+            fs::write(store.join("working"), "")?;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        })?;
+        unreachable!();
+    }
+    let tmp = tempfile::tempdir()?;
+    let store = tmp.path();
+    let id = create(store, Provider::OpenAi, None, None)?.id;
+    fs::write(store.join("id"), &id)?;
+    assert_eq!(send(store, &id, "a long job")?, 1);
+    let mut worker = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "chat::a_killed_worker_is_continued", "--nocapture"])
+        .env("ASSCODE_CUT_OFF_CHILD", store)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !store.join("working").exists() {
+        ensure!(std::time::Instant::now() < until && worker.try_wait()?.is_none(), "the worker did not start its turn");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(running(store, &id), Some(worker.id() as i32));
+    assert!(!interrupted(store, &id) && continue_interrupted(store, &id)?.is_none(), "a running turn is left alone");
+    assert!(send(store, &id, "too early").is_err());
+
+    worker.kill()?;
+    worker.wait()?;
+    assert!(running(store, &id).is_none() && interrupted(store, &id));
+    assert_eq!(messages(store, &id).len(), 1, "the killed worker said nothing");
+    let next = continue_interrupted(store, &id)?.expect("a continuation");
+    assert_eq!(next, 2);
+    let mut seen = String::new();
+    assert_eq!(
+        work(store, &id, next, |job, _, _, _| {
+            seen = job.prompt.clone();
+            Ok("finished after the cut".into())
+        })?,
+        0
+    );
+    assert!(seen.contains("turn 1") && seen.contains("was cut off") && seen.contains("a long job"), "{seen}");
+    assert!(dir(store, &id)?.join("turns/1/half-done").exists(), "what the cut turn wrote is still there");
+    let all = messages(store, &id);
+    let said: Vec<(&str, &str)> = all.iter().map(|message| (message.role.as_str(), message.text.as_str())).collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said[0], ("you", "a long job"));
+    assert!(said[1].1.contains("Continuing by itself (1 of 3)"), "{said:?}");
+    assert_eq!(said[2], ("model", "finished after the cut"));
+    assert!(!interrupted(store, &id) && running(store, &id).is_none());
     Ok(())
 }

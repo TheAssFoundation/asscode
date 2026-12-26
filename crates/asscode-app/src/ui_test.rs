@@ -1860,3 +1860,92 @@ fn text_size_controls() {
     assert_eq!(crate::layout::Layout::load(&store).unwrap().text_size, None, "100 % is stored as no override");
     win.close();
 }
+
+/// A chat whose answer was cut off by the end of the session is continued by the window a few seconds after it
+/// opens; a chat the owner stopped, and a marker left by an older version, are left alone.
+#[test]
+#[ignore = "isolated GTK display"]
+fn cut_off_chat_continues() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("ASSCODE_CONTINUE_CHILD").is_none() {
+        let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let dir = tmp.path();
+        // Stands in for the turn worker: records which chat and turn it was started for.
+        let file = dir.join("test-worker");
+        fs::write(&file, "#!/bin/sh\necho \"$3 $4\" >> \"$2/dispatch\"\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "ui::tests::cut_off_chat_continues", "--nocapture"])
+                .env("ASSCODE_CONTINUE_CHILD", "1")
+                .env("XDG_RUNTIME_DIR", dir)
+                .env("ASSCODE_CHAT_WORKER", &file)
+                .env("ASSCODE_DESKTOP_NO_AUTOSTART", "1")
+                .env("PATH", format!("{}:/usr/bin", dir.display()))
+                .env("HOME", dir)
+                .env("XDG_CONFIG_HOME", dir.join("config"))
+                .env("XDG_DATA_HOME", dir.join("data"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    // A process that is gone: its number with a start time no process has.
+    let mut gone = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let pid = gone.id();
+    gone.wait().unwrap();
+    let make = |text: &str, marker: Option<String>| {
+        let mut made =
+            chat::create(&store, asscode_providers::Provider::OpenAi, Some("test model".into()), None).unwrap();
+        made.session.started = true;
+        made.session.id = Some("fixture".into());
+        chat::save(&store, &made).unwrap();
+        chat::send(&store, &made.id, text).unwrap();
+        if let Some(marker) = marker {
+            fs::write(store.join("chats").join(&made.id).join("running"), marker).unwrap();
+        }
+        made.id
+    };
+    let cut = make("Build the terminal package and install it", Some(format!("{pid} 1")));
+    let old = make("Stopped on an older version", Some(pid.to_string()));
+    let stopped = make("Stopped by the owner", Some(format!("{pid} 1")));
+    chat::stopped(&store, &stopped).unwrap();
+    // The cut-off chat was the one on screen when the session ended.
+    chat::save_tabs(&store, &[cut.clone(), stopped.clone()]).unwrap();
+    chat::save_focus(&store, Some(&cut)).unwrap();
+    assert_eq!(chat::interrupted_chats(&store), std::slice::from_ref(&cut));
+
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let opened = Instant::now();
+    wait_for(|| opened.elapsed().as_secs() >= 3);
+    assert!(!store.join("dispatch").exists(), "not before the window has settled");
+    let until = Instant::now() + Duration::from_secs(20);
+    while !store.join("dispatch").exists() && Instant::now() < until {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let settle = Instant::now();
+    wait_for(|| settle.elapsed().as_secs() >= 2);
+    assert_eq!(fs::read_to_string(store.join("dispatch")).unwrap(), format!("{cut} 2\n"), "one turn, for that chat");
+    let notes: Vec<String> = chat::messages(&store, &cut).into_iter().map(|message| message.text).collect();
+    assert!(notes.iter().any(|text| text.contains("Continuing by itself (1 of 3)")), "{notes:?}");
+    let prompt = fs::read_to_string(store.join("chats").join(&cut).join("turns/2/prompt.txt")).unwrap();
+    assert!(prompt.contains("was cut off") && prompt.contains("Build the terminal package"), "{prompt}");
+    for id in [&old, &stopped] {
+        assert_eq!(chat::turns(&store, id).len(), 1, "left alone");
+    }
+    if let Some(dir) = std::env::var_os("ASSCODE_CONTINUE_PROOF").map(std::path::PathBuf::from) {
+        capture_view(&win, &win.child().unwrap(), &dir.join("continued.png")).unwrap();
+    }
+    win.close();
+}

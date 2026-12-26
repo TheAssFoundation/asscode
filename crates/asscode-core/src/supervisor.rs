@@ -85,8 +85,14 @@ pub fn serve(directory: &Path, slots: usize, fixtures: bool) -> Result<()> {
     for signal in [libc::SIGINT, libc::SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
+    // Ctrl+C is the owner's own stop, like the Stop button; SIGTERM is the session ending.
+    let asked = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(libc::SIGINT, Arc::clone(&asked))?;
     let mut queue = Queue::open(&directory, true)?;
-    queue.recover()?;
+    let lost = queue.recover()?;
+    if env::var_os("ASSCODE_NO_CONTINUE").is_none() {
+        continue_cut_off(&mut queue, &directory, lost)?;
+    }
     let generation = format!("{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos());
     lock.set_len(0)?;
     lock.write_all(generation.as_bytes())?;
@@ -97,6 +103,7 @@ pub fn serve(directory: &Path, slots: usize, fixtures: bool) -> Result<()> {
     loop {
         if stop_request.is_file() {
             stop.store(true, Ordering::Relaxed);
+            asked.store(true, Ordering::Relaxed);
         }
         let stopping = stop.load(Ordering::Relaxed);
         let mut index = 0;
@@ -145,6 +152,15 @@ pub fn serve(directory: &Path, slots: usize, fixtures: bool) -> Result<()> {
                     )?;
                     stopped_because = stop_reason(&outcome, dir);
                 }
+                match outcome {
+                    // Stopped by the session ending, not by the owner: the next supervisor continues it.
+                    Outcome::Stopped if !asked.load(Ordering::Relaxed) => {
+                        stopped_because = Some(crate::queue::SESSION_ENDED.to_owned());
+                    }
+                    // The step got through, so the next cut starts counting from one again.
+                    Outcome::Complete => forget_continued(&directory, &worker.key)?,
+                    _ => {}
+                }
                 queue.finish_with(&worker.key, outcome, artifact, stopped_because.as_deref())?;
                 workers.swap_remove(index);
             } else {
@@ -184,6 +200,65 @@ pub fn serve(directory: &Path, slots: usize, fixtures: bool) -> Result<()> {
         }
         thread::sleep(TICK);
     }
+}
+
+/// How often in a row a cut-off step is put back in the queue without the owner; a finished step starts the count
+/// again.
+pub const MAX_CONTINUES: u32 = 3;
+/// File in the store: task key -> automatic continuations since its last finished step. A file and not a column,
+/// so an older AssCode can still open the queue after a rollback.
+const CONTINUED: &str = "continued.json";
+
+fn continued(directory: &Path) -> std::collections::BTreeMap<String, u32> {
+    fs::read(directory.join(CONTINUED)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn save_continued(directory: &Path, counts: &std::collections::BTreeMap<String, u32>) -> Result<()> {
+    let temporary = directory.join(format!("{CONTINUED}.new"));
+    fs::write(&temporary, serde_json::to_vec(counts)?)?;
+    Ok(fs::rename(temporary, directory.join(CONTINUED))?)
+}
+
+fn forget_continued(directory: &Path, key: &str) -> Result<()> {
+    let mut counts = continued(directory);
+    if counts.remove(key).is_some() {
+        save_continued(directory, &counts)?;
+    }
+    Ok(())
+}
+
+/// Put the steps back in the queue that were cut off by the end of the session: those the lost supervisor was
+/// running (`lost`) and those a supervisor stopped when the system told it to end. Steps the owner stopped stay
+/// paused. After [`MAX_CONTINUES`] in a row without a finished step the task stays paused and says why.
+fn continue_cut_off(queue: &mut Queue, directory: &Path, lost: Vec<String>) -> Result<()> {
+    let mut keys = queue.paused_because(crate::queue::SESSION_ENDED)?;
+    keys.extend(lost);
+    keys.sort();
+    keys.dedup();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let mut counts = continued(directory);
+    for key in keys {
+        let done = counts.get(&key).copied().unwrap_or(0);
+        if done >= MAX_CONTINUES {
+            counts.remove(&key);
+            queue.explain_pause(
+                &key,
+                &format!(
+                    "Cut off again. It was continued {MAX_CONTINUES} times in a row without finishing a step, so it \
+                     waits for you: check what it left, then press Resume."
+                ),
+            )?;
+            continue;
+        }
+        let reason = format!("Cut off when the session ended; continued by itself ({} of {MAX_CONTINUES})", done + 1);
+        // A task that cannot be resumed (it had finished its last step) simply stays as it is.
+        if queue.change(&key, "resume", &reason).is_ok() {
+            counts.insert(key, done + 1);
+        }
+    }
+    save_continued(directory, &counts)
 }
 
 struct Worker {
@@ -873,5 +948,87 @@ mod stop_reason_tests {
         assert_eq!(stop_reason(&Outcome::Blocked, dir.path()), None);
         let dir = attempt(Some("  \n"), None);
         assert_eq!(stop_reason(&Outcome::Blocked, dir.path()), None);
+    }
+}
+
+#[cfg(test)]
+mod continue_tests {
+    use super::*;
+    use crate::queue::{Priority, SESSION_ENDED, TaskKind, TaskSpec};
+
+    fn claimed(queue: &mut Queue, key: &str) {
+        queue
+            .add(TaskSpec {
+                key: key.into(),
+                title: "Brief".into(),
+                priority: Priority::Normal,
+                handoff_key: None,
+                resources: vec![],
+                after: vec![],
+                steps: vec![Step::Fixture { millis: 1, outcome: FixtureOutcome::Busy }],
+                kind: TaskKind::General,
+                gameplay: None,
+            })
+            .unwrap();
+        assert_eq!(queue.claim(true).unwrap().unwrap().key, key);
+    }
+
+    fn task(queue: &Queue, key: &str) -> (String, String) {
+        let task = queue.list(true).unwrap().into_iter().find(|task| task.key == key).unwrap();
+        (task.state, task.reason)
+    }
+
+    /// What a new supervisor does with the steps the last one left: lost and session-ended ones go back in the
+    /// queue, the owner's stop stays paused, and after three continuations in a row the task waits for the owner.
+    #[test]
+    fn cut_off_steps_continue_and_owner_stops_do_not() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = dir.path().join("store");
+        let mut queue = Queue::open(&store, true)?;
+        for key in ["lost", "ended", "owner"] {
+            claimed(&mut queue, key);
+        }
+        queue.finish_with("ended", Outcome::Stopped, None, Some(SESSION_ENDED))?;
+        queue.finish("owner", Outcome::Stopped, None)?;
+        // "lost" is still marked running: its supervisor was killed.
+        let lost = queue.recover()?;
+        assert_eq!(lost, ["lost"]);
+        assert_eq!(task(&queue, "lost").0, "paused");
+        continue_cut_off(&mut queue, &store, lost)?;
+        assert_eq!(
+            task(&queue, "lost"),
+            ("queued".into(), "Cut off when the session ended; continued by itself (1 of 3)".into())
+        );
+        assert_eq!(task(&queue, "ended").0, "queued");
+        assert_eq!(task(&queue, "owner"), ("paused".into(), crate::queue::OWNER_STOPPED.into()));
+
+        // Cut off three more times without a finished step: the fourth time it waits.
+        for round in 2..=4 {
+            while queue.claim(true)?.is_some() {}
+            let mut lost = queue.recover()?;
+            lost.sort();
+            assert_eq!(lost, ["ended", "lost"]);
+            continue_cut_off(&mut queue, &store, lost)?;
+            let (state, reason) = task(&queue, "lost");
+            if round <= 3 {
+                assert_eq!((state.as_str(), reason.contains(&format!("({round} of 3)"))), ("queued", true), "{reason}");
+            } else {
+                assert_eq!((state.as_str(), reason.starts_with("Cut off again.")), ("paused", true), "{reason}");
+            }
+        }
+        // Nothing new was lost: a second supervisor start leaves the waiting tasks alone.
+        continue_cut_off(&mut queue, &store, Vec::new())?;
+        assert_eq!(task(&queue, "lost").0, "paused");
+
+        // Waiting for the owner, the count is forgotten: their Resume gets three continuations again.
+        assert!(continued(&store).is_empty());
+        // A finished step forgets it too.
+        claimed(&mut queue, "fresh");
+        let lost = queue.recover()?;
+        continue_cut_off(&mut queue, &store, lost)?;
+        assert_eq!(continued(&store).get("fresh"), Some(&1));
+        forget_continued(&store, "fresh")?;
+        assert_eq!(continued(&store).get("fresh"), None);
+        Ok(())
     }
 }

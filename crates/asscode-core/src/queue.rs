@@ -473,7 +473,7 @@ impl Queue {
             (_, Outcome::Failed) => ("failed", "worker did not produce a valid successful result", false),
             (_, Outcome::TimedOut) => ("failed", "time limit reached", false),
             (_, Outcome::Idle) => ("paused", "No activity detected. Resume retries this step.", false),
-            (_, Outcome::Stopped) => ("paused", "supervisor stopped; confirm before retrying", false),
+            (_, Outcome::Stopped) => ("paused", OWNER_STOPPED, false),
         };
         let reason = match &detail {
             Some(detail) if !cancelled && !advanced => detail.as_str(),
@@ -592,20 +592,42 @@ impl Queue {
         Ok(())
     }
 
-    pub fn recover(&mut self) -> Result<()> {
+    /// Tasks a supervisor was running when it was lost become paused. Returns their keys.
+    pub fn recover(&mut self) -> Result<Vec<String>> {
         let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let keys = {
             let mut query = tx.prepare("SELECT key FROM task WHERE state IN ('starting', 'running')")?;
             query.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for key in keys {
+        for key in &keys {
             tx.execute(
                 "UPDATE task SET state = 'paused', worker_pid = NULL, cancel_requested = 0,
                         reason = 'previous supervisor lost; outcome unknown; confirm before retrying',
                         updated_at = unixepoch() WHERE key = ?1",
-                [&key],
+                [key],
             )?;
-            record(&tx, &key)?;
+            record(&tx, key)?;
+        }
+        tx.commit()?;
+        Ok(keys)
+    }
+
+    /// Paused tasks whose reason is exactly this one.
+    pub fn paused_because(&self, reason: &str) -> Result<Vec<String>> {
+        let mut query = self.0.prepare("SELECT key FROM task WHERE state = 'paused' AND reason = ?1 ORDER BY key")?;
+        Ok(query.query_map([reason], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Give a paused task another reason (it stays paused).
+    pub fn explain_pause(&mut self, key: &str, reason: &str) -> Result<()> {
+        validate_label(reason, 2048)?;
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE task SET reason = ?2, updated_at = unixepoch() WHERE key = ?1 AND state = 'paused'",
+            params![key, reason],
+        )? == 1
+        {
+            record(&tx, key)?;
         }
         tx.commit()?;
         Ok(())
@@ -664,6 +686,12 @@ pub enum Outcome {
     Idle,
     Stopped,
 }
+
+/// Reason of a step stopped with the supervisor on the owner's request: it waits for the owner.
+pub const OWNER_STOPPED: &str = "supervisor stopped; confirm before retrying";
+/// Reason of a step stopped because the supervisor was told to end by the system (logout, restart, an update):
+/// the next supervisor continues it by itself.
+pub const SESSION_ENDED: &str = "the session ended under this step; it continues by itself when AssCode is open again";
 
 /// Longest worker reason kept as a task's reason, in characters.
 const REASON_CHARS: usize = 500;

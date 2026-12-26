@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// An open tab: a chat on disk, or a new chat whose provider is still being chosen.
@@ -1185,7 +1185,8 @@ pub fn build(
                 libc::killpg(group, libc::SIGTERM);
             }
             let _ = child.wait();
-            let _ = chat::note(&store, &id, "Stopped by you.");
+            // Also clears the worker's marker, so the turn does not look cut off and is not continued.
+            let _ = chat::stopped(&store, &id);
             state.borrow_mut().shown = None;
         });
     }
@@ -1278,6 +1279,8 @@ pub fn build(
         let notice = notice.clone();
         let (page, tools, composer) = (inner.downgrade(), tools.clone(), composer.clone());
         let mut named: Option<(String, String)> = None;
+        // Answers cut off by a logout, a restart or a crash are continued once the window has settled.
+        let mut resume_at = std::env::var_os("ASSCODE_NO_CONTINUE").is_none().then(|| Instant::now() + CONTINUE_AFTER);
         glib::timeout_add_local(Duration::from_millis(350), move || {
             let Some(root) = root_weak.upgrade() else { return glib::ControlFlow::Break };
             let mut finished = false;
@@ -1290,6 +1293,30 @@ pub fn build(
                 }
                 Ok(None) => true,
             });
+            // Continue what was cut off: everything found at start, later a worker of this window that was killed.
+            let due = resume_at.is_some_and(|at| Instant::now() >= at);
+            let killed = resume_at.is_some() && ended.iter().any(|id| chat::interrupted(&store, id));
+            if due || killed {
+                if due {
+                    // From now on only this window's own workers are looked at (in the line above).
+                    resume_at = Some(Instant::now() + Duration::from_secs(86_400 * 365));
+                }
+                let continued = continue_cut_off(&store);
+                if !continued.is_empty() {
+                    let mut s = state.borrow_mut();
+                    for (id, child) in continued {
+                        let tab = Tab::Chat(id.clone());
+                        if !s.tabs.contains(&tab) {
+                            s.tabs.push(tab);
+                        }
+                        s.workers.insert(id, child);
+                    }
+                    s.shown = None;
+                    drop(s);
+                    notice.set_text("Continuing an answer that was cut off.");
+                    rebuild_tabs();
+                }
+            }
             // A message that was not sent goes back into the box, ready to be sent again.
             let active = state.borrow().active.clone();
             for id in &ended {
@@ -1600,6 +1627,29 @@ fn stay_at_the_end(transcript: &gtk::ScrolledWindow, scrolled: &Scrolled, follow
             end.reached.set(false);
         }
     });
+}
+
+/// How long after the window opens cut-off answers are continued (the session's services are up by then).
+const CONTINUE_AFTER: Duration = Duration::from_secs(8);
+
+/// Start a continuation turn for every chat whose answer was cut off (see `chat::continue_interrupted`).
+fn continue_cut_off(store: &Path) -> Vec<(String, Child)> {
+    let mut started = Vec::new();
+    for id in chat::interrupted_chats(store) {
+        match chat::continue_interrupted(store, &id) {
+            Ok(Some(turn)) => match spawn_worker(store, &id, turn) {
+                Ok(child) => started.push((id, child)),
+                Err(error) => {
+                    let _ = chat::note(store, &id, &format!("Could not start the turn: {error:#}"));
+                }
+            },
+            Ok(None) => {}
+            Err(error) => {
+                let _ = chat::note(store, &id, &format!("Could not continue the cut-off answer: {error:#}"));
+            }
+        }
+    }
+    started
 }
 
 fn spawn_worker(store: &Path, id: &str, turn: u32) -> anyhow::Result<Child> {

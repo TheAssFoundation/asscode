@@ -386,3 +386,64 @@ fn chat_attachment_vision() {
     }
     assert_eq!(passed, 2);
 }
+
+/// A real first turn is killed while Claude answers (as a logout does); the continuation takes up the session the
+/// CLI had saved so far, so the model still knows what the cut-off turn was told.
+#[test]
+#[ignore = "uses the Claude plan (three short turns)"]
+fn claude_cut_off_first_turn_is_continued() {
+    use std::os::unix::process::CommandExt;
+    if let Some(store) = std::env::var_os("ASSCODE_LIVE_CUT_CHILD") {
+        let store = std::path::PathBuf::from(store);
+        let id = fs::read_to_string(store.join("id")).unwrap();
+        std::process::exit(chat::turn_worker(&store, &id, 1));
+    }
+    let dir = store();
+    let store = dir.path();
+    let made = chat::create(store, Provider::Claude, Some("haiku".into()), None).unwrap();
+    fs::write(store.join("id"), &made.id).unwrap();
+    let turn = chat::send(
+        store,
+        &made.id,
+        "Remember the code word HERON-41. Then count from 1 to 300, one number per line, nothing else.",
+    )
+    .unwrap();
+    assert_eq!(turn, 1);
+    // Its own process group, like the window's turn workers: the kill takes the CLI with it.
+    let mut worker = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "claude_cut_off_first_turn_is_continued", "--nocapture"])
+        .env("ASSCODE_LIVE_CUT_CHILD", store)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !chat::live(store, &made.id).is_some_and(|text| text.contains('3')) {
+        assert!(
+            worker.try_wait().unwrap().is_none(),
+            "the turn ended before it could be cut: {:?}",
+            last(store, &made.id)
+        );
+        assert!(std::time::Instant::now() < until, "no answer began");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    unsafe { libc::killpg(worker.id() as i32, libc::SIGKILL) };
+    worker.wait().unwrap();
+    assert!(chat::interrupted(store, &made.id));
+    assert!(
+        !chat::load(store, &made.id).unwrap().session.started,
+        "a first turn's session is not kept until it answers"
+    );
+    assert_eq!(chat::messages(store, &made.id).len(), 1);
+
+    let next = chat::continue_interrupted(store, &made.id).unwrap().expect("a continuation turn");
+    let saved = chat::load(store, &made.id).unwrap();
+    assert!(saved.session.started && saved.session.id.is_some(), "the cut-off turn's session was taken up");
+    assert_eq!(chat::turn_worker(store, &made.id, next), 0, "{:?}", last(store, &made.id));
+    let turn = chat::send(store, &made.id, "What was the code word? Reply with it only.").unwrap();
+    assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{:?}", last(store, &made.id));
+    let answer = last(store, &made.id);
+    assert!(answer.text.contains("HERON-41"), "the continuation lost the cut-off turn: {answer:?}");
+    for message in chat::messages(store, &made.id) {
+        println!("[{}] {}", message.role, message.text.chars().take(160).collect::<String>().replace('\n', " "));
+    }
+}

@@ -599,6 +599,32 @@ pub struct Session {
     pub started: bool,
 }
 
+/// A fresh id for a Claude session.
+pub fn new_session_id() -> Result<String> {
+    new_uuid()
+}
+
+/// Whether Claude's own store holds a session with this id (it files one per working folder under
+/// `projects/` and writes to it as the turn goes).
+pub fn claude_session_saved(id: &str) -> bool {
+    let uuid = id.len() == 36
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() });
+    let Some(home) = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))
+    else {
+        return false;
+    };
+    uuid && fs::read_dir(home.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|project| project.path().join(format!("{id}.jsonl")).is_file())
+}
+
 fn new_uuid() -> Result<String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/uuid").context("could not make a session id")?;
     Ok(id.trim().to_owned())
