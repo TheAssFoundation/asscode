@@ -216,15 +216,23 @@ pub struct Overlay<'a> {
 /// torn down with it. The real workspace is never written: every change lands in `upper`.
 pub fn run_shell(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Result<Output> {
     ensure!(!overlay.layers.is_empty() && overlay.layers.len() <= 64, "between 1 and 64 folders");
-    ensure!(
-        overlay.root.is_absolute() && overlay.root != Path::new("/"),
-        "the folders' place must be an absolute folder"
-    );
-    for system in ["/usr", "/etc", "/proc", "/dev", "/bin", "/lib", "/lib64", "/sbin"] {
-        ensure!(
-            !overlay.root.starts_with(system) && !Path::new(system).starts_with(overlay.root),
-            "folders cannot live in {system}"
-        );
+    ensure!(overlay.root.is_absolute(), "the folders' place must be an absolute folder");
+    // The owner's folders may be anywhere (their common parent is / as soon as one is outside the home folder). The
+    // only places a folder cannot be mounted are the ones the sandbox itself is made of: a folder that is, or
+    // contains, the sandbox's own system folders would replace them, and /proc and /dev are made fresh.
+    for layer in overlay.layers {
+        let at = overlay.root.join(layer.at);
+        for system in ["/usr", "/etc", "/proc", "/dev", "/tmp", "/bin", "/lib", "/lib64", "/sbin"] {
+            ensure!(
+                !Path::new(system).starts_with(&at),
+                "{} cannot be shown in the sandbox: it would replace the sandbox's own {system}",
+                at.display()
+            );
+        }
+        // A folder inside /tmp is fine (it is mounted onto the sandbox's fresh /tmp); /proc and /dev are not files.
+        for fresh in ["/proc", "/dev"] {
+            ensure!(!at.starts_with(fresh), "{} cannot be shown in the sandbox: {fresh} is made fresh", at.display());
+        }
     }
     for layer in overlay.layers {
         for path in [layer.lower, layer.upper, layer.work] {
@@ -367,7 +375,9 @@ pub fn run_shell(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Resu
     }
     // The folders at their real paths (scripts, project files and logs with absolute paths keep working); their common
     // parent holds nothing else. /workspace is a link to it.
-    command.arg("--dir").arg(overlay.root);
+    if overlay.root != Path::new("/") {
+        command.arg("--dir").arg(overlay.root);
+    }
     for layer in overlay.layers {
         let at = overlay.root.join(layer.at);
         match (layer.read_only, layer.mask) {

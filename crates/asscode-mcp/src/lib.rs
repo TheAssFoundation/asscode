@@ -3428,6 +3428,43 @@ mod bash_apply {
         Ok(())
     }
 
+    /// Folders outside the home folder (/srv, /var/log, another drive) make / the folders' common place. Bash must
+    /// run there like anywhere else (it refused: "the folders' place must be an absolute folder").
+    #[test]
+    fn bash_runs_when_the_folders_only_share_the_root() -> Result<()> {
+        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_dir()) else {
+            return Ok(());
+        };
+        let one = tempfile::tempdir_in("/var/tmp")?;
+        let two = tempfile::tempdir_in(&runtime)?;
+        let store = tempfile::tempdir()?;
+        let policy = store.path().join("policy.toml");
+        fs::write(&policy, format!("version = 1\nfolders = [{:?}, {:?}]\n[commands]\n", one.path(), two.path()))?;
+        let config = JobConfig {
+            local: false,
+            policy,
+            store: store.path().to_path_buf(),
+            audit: store.path().join("audit.jsonl"),
+            tools: TOOLS.iter().map(|tool| tool.to_string()).collect(),
+            record: None,
+        };
+        let tools = AssCodeTools::open(&config, &config.tools).unwrap();
+        assert_eq!(tools.workspace(), Path::new("/"));
+        fs::write(one.path().join("one.txt"), "ONE")?;
+        let job = tempfile::tempdir()?;
+        let plan = tools.sandbox_plan(job.path(), None).map_err(anyhow::Error::msg)?;
+        let script = format!(
+            "cat {0}/one.txt && echo two > {1}/two.txt && test ! -e /home && test \"$(pwd)\" = / && ls /workspace/var/tmp",
+            one.path().display(),
+            two.path().display()
+        );
+        let result = plan.run(&script, Duration::from_secs(10), None)?;
+        remove_overlay(job.path());
+        assert!(result.success() && result.stdout.contains("ONE"), "{result:?}");
+        assert!(!two.path().join("two.txt").exists(), "changes stay in the overlay until they are applied");
+        Ok(())
+    }
+
     /// The owner's rule for shared folders: how a file is linked never hides it or refuses it. A hard link is a file
     /// like any other (a write replaces the one name given), a symbolic link inside the folders works like the path it
     /// points to, and the rules for that path (protected, hidden, .git, rule files) still hold through the link.
