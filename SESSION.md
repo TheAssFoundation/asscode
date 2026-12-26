@@ -1,5 +1,25 @@
 # Session
 
+## 2026-12-26 · 1.0.31-1: chats and jobs cut off by a logout continue by themselves (AC-15, AC-16)
+
+**Stage:** source committed locally, package built; see `dist/auto-continue/review.html` for whether it is installed. Not pushed, no release.
+
+**Done:** `chat::running` compares pid and process start time; `chat::interrupted`, `continue_interrupted` (note in the chat, a
+prepared turn that tells the model what happened, at most 3 in a row), `chat::stopped` for the Stop button; a first Claude
+turn writes its session id to `turns/N/session-begun` so the continuation can resume it; the window continues cut-off chats
+8 s after it opens (`chat_ui.rs`, `continue_cut_off`). Jobs: `queue::SESSION_ENDED` for steps stopped by SIGTERM,
+`supervisor::continue_cut_off` after `recover()`, count in `STORE/continued.json`.
+
+**Checked:** fmt, Clippy clean; workspace tests; a killed worker process; the window test offscreen (Mesmerize's headless host:
+`XDG_RUNTIME_DIR=DIR ~/Documents/Mesmerize/dist-local/tools/headless/run.sh SOCKFILE`, then `WAYLAND_DISPLAY=$(cat SOCKFILE)`;
+there is no Xvfb on this machine); live Claude Haiku cut and continued; `tests/auto_continue.py` 6 of 6.
+
+**Notes for the next session:** the RAM sandbox (`ram_scope: build`) has under one CPU core: the app's test build does not
+finish in 10 minutes there, and tests that listen on a socket fail in any sandbox. Run cargo tests with `desktop: true`.
+Git commits also need `desktop: true` (the sandbox never writes `.git`).
+
+**Next:** the owner logs out and in with a chat working, to see it for real. Open: AC-10, AC-11.
+
 ## 2026-12-26 · 1.0.30-1 released on GitHub and AUR on the owner's word
 
 **Done:** source dc6269c, pin 83ff749, package built from the public archive with its tests, main CI and release workflow passed, provenance checked, AUR 1.0.30-1 uploaded.

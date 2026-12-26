@@ -99,3 +99,6 @@ asscode/
     ├── gate5_budget.py        # Synthetic depleted meter and two queued provider steps, no model requests
     └── gate5_providers.py     # Opt-in installed desktop test with both plan providers and reciprocal reviews
 ```
+- tests/auto_continue.py: real supervisors on a private store: jobs cut off by SIGTERM or a kill continue, the owner's Stop does not (python3 -I tests/auto_continue.py target/debug/asscode)
+- packaging/release-notes/v1.0.31-1.md: release notes, work that was cut off continues by itself
+- dist/auto-continue/: evidence of 1.0.31-1 (review.html, test logs, continued.png, jobs.log, live.log, install.sh); local, not in git
