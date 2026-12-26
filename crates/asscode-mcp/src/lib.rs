@@ -352,7 +352,7 @@ pub struct BashArgs {
     pub desktop: bool,
     #[schemars(
         with = "Option<String>",
-        description = "Optional RAM sandbox: build (4 GiB RAM, 80% of one CPU), small (1 GiB, 55%) or vm (build plus owner-enabled /dev/kvm). Each has an 8 GiB private /tmp and a user systemd scope. Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
+        description = "Optional RAM sandbox: build (8 processor threads, 32 GiB memory cap, 24 GiB private /tmp), small (2 threads, 1 GiB, 8 GiB /tmp) or vm (build plus owner-enabled /dev/kvm). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
     )]
     pub ram_scope: Option<RamScope>,
 }
@@ -3393,28 +3393,29 @@ mod bash_apply {
         let tools = tools_over(ws.path(), store.path());
         fs::write(ws.path().join("locked"), "hidden")?;
         for (scope, limits) in [
-            (RamScope::Small, "1073741824\n67108864\n55000 100000"),
-            (RamScope::Build, "4294967296\n268435456\n80000 100000"),
+            (RamScope::Small, "1073741824\n67108864\n200000 100000"),
+            (RamScope::Build, "34359738368\n17179869184\n800000 100000"),
         ] {
             let job = tempfile::tempdir()?;
             let plan = tools.sandbox_plan(job.path(), Some(scope)).map_err(anyhow::Error::msg)?;
             // Detached runners restore the plan from JSON.
             let plan: SandboxPlan = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
-            let result = plan.run(
-                r#"set -eu
+            let checks = r#"set -eu
                 test ! -e locked
                 test ! -e /dev/kvm
                 test ! -e /run/user
                 test ! -w /run/asscode-scope/cgroup.procs
                 grep -qx "$$" /run/asscode-scope/cgroup.procs
-                test "$(df -B1 --output=size /tmp/opencode | tail -1)" -eq 8589934592
+                test "$(df -B1 --output=size /tmp/opencode | tail -1)" -eq "$TMP_SIZE"
+                test "$CARGO_TARGET_DIR" = /tmp/opencode/cargo-target
+                test "$MAKEFLAGS" = "-j$ASSCODE_JOBS" && test "$CARGO_BUILD_JOBS" = "$ASSCODE_JOBS"
+                test "$ASSCODE_JOBS" = "$JOBS"
                 test ! -e /tmp/opencode/marker
                 touch /tmp/opencode/marker
                 printf '%s' '$HOME ${USER} *' > result
-                cat /run/asscode-scope/{memory.max,memory.swap.max,cpu.max}"#,
-                Duration::from_secs(10),
-                None,
-            )?;
+                cat /run/asscode-scope/{memory.max,memory.swap.max,cpu.max}"#;
+            let script = format!("TMP_SIZE={} JOBS={}\n{checks}", scope.tmp_bytes(), scope.threads());
+            let result = plan.run(&script, Duration::from_secs(10), None)?;
             let written = fs::read_to_string(plan.folders[0].upper.join("result"));
             remove_overlay(job.path());
             assert!(result.success(), "{result:?}");

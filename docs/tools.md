@@ -113,14 +113,16 @@ Check it against the project, then use the normal tool. Never include secrets.
 ### RAM profiles
 
 Ordinary sandboxed Bash has a private 256 MiB `/tmp`. For a larger build, pass `ram_scope` to `bash`.
-All three profiles have a fresh 8 GiB tmpfs including `/tmp/opencode`. The size is a filesystem
+Each profile has a fresh tmpfs including `/tmp/opencode` (8 GiB for `small`, 24 GiB for `build` and `vm`). Inside,
+`CARGO_TARGET_DIR` is `/tmp/opencode/cargo-target` and `CARGO_BUILD_JOBS`, `MAKEFLAGS` and `ASSCODE_JOBS` carry the
+profile's thread count, so a build lands in RAM (zram-backed where the machine has it) and not on the drive. The size is a filesystem
 ceiling, not a reservation: the memory and swap limits below cover files there **and** processes.
 
-| `ram_scope` | Memory high / max | Swap max | CPU quota (one core) | `/dev/kvm` |
+| `ram_scope` | Memory high / max | Swap max | Processor threads | `/dev/kvm` |
 | --- | --- | --- | --- | --- |
-| `small` | 768 MiB / 1 GiB | 64 MiB | 55% | No |
-| `build` | 3 GiB / 4 GiB | 256 MiB | 80% | No |
-| `vm` | 3 GiB / 4 GiB | 256 MiB | 80% | Requires the KVM setting and host device access |
+| `small` | 768 MiB / 1 GiB | 64 MiB | 2 | No |
+| `build` | 24 GiB / 32 GiB | 16 GiB | 8 (4 cores) | No |
+| `vm` | 24 GiB / 32 GiB | 16 GiB | 8 (4 cores) | Requires the KVM setting and host device access |
 
 Example from the root of a Kernel Foundry workspace:
 

@@ -234,8 +234,8 @@ commands. Background limits are 24 hours on the desktop and 6 hours in the sandb
 See [guarded Unreal launches and EngineWire](docs/tools.md#developers-and-unreal).
 
 **RAM builds and guest boots.** On a system with a systemd user manager and cgroup v2,
-`ram_scope: "build"` gives a sandbox 8 GiB of private temporary space under a 4 GiB memory
-limit. **Settings → KVM for sandboxed guest boots** is a separate, persistent switch. Only
+`ram_scope: "build"` gives a sandbox 8 processor threads and 24 GiB of private temporary space in RAM under a
+32 GiB memory limit; Cargo builds there never touch the drive. **Settings → KVM for sandboxed guest boots** is a separate, persistent switch. Only
 `ram_scope: "vm"` uses `/dev/kvm`. Both jobs work with desktop commands off.
 See [RAM profiles and example calls](docs/tools.md#ram-profiles).
 

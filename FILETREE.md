@@ -106,3 +106,5 @@ asscode/
 - tests/resume_kill.py: scripted task (build, edit, commit, one outside request) on the real tool server, killed at random points and resumed; end state must equal an uninterrupted run
 - packaging/release-notes/v1.0.32-1.md: release notes, continuing after a cut never does a step twice
 - dist/resume-safety/: evidence of 1.0.32-1 (review.html, kill.log, test logs, continued.png, install.sh); local, not in git
+- scripts/ram-cargo.sh: runs a build or test command line with all build output in RAM (/dev/shm) inside a capped systemd scope, 8 jobs; the folder is removed afterwards
+- dist/ram-scope/: evidence for the larger RAM sandbox (run.log, test logs, bench.log, old-limits.log); local, not in git

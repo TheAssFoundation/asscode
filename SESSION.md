@@ -1,5 +1,19 @@
 # Session
 
+## 2026-12-26 · 1.0.33-1: RAM sandbox with 8 threads and room for a build (AC-18)
+
+**Stage:** source committed locally, package built, not installed (password window). Not pushed.
+
+**Done:** `asscode-sandbox/src/ram.rs`: build/vm = 8 threads, 24G/32G/16G memory, 24 GiB /tmp; small = 2 threads. The sandbox sets `CARGO_TARGET_DIR=/tmp/opencode/cargo-target`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `ASSCODE_JOBS` in a RAM scope. `scripts/ram-cargo.sh 'COMMANDS'` = the owner's RAM build method for this repo (fresh /dev/shm folder, capped systemd scope, removed on exit).
+
+**Owner rule:** builds go to RAM (zram-backed tmpfs), never to the drive. For AssCode use `scripts/ram-cargo.sh`, not a plain `cargo` in the repo. The old `target/` folder (35 GB on the drive) is no longer written to; it is still there.
+
+**Found:** the slowness came from memory, not the processor: the build tree (4.5 GB) did not fit under the old 4 GiB cap that also counts /tmp. And CPUQuota is not enforced on this machine (sched_ext scx_lavd), old or new.
+
+**Trap:** do not point TMPDIR at /dev/shm for the tests: the attachment tests refuse files there ("Choose a regular document").
+
+**Next:** owner installs `bash dist/ram-scope/install.sh`, restarts AssCode. Open: AC-10, AC-11.
+
 ## 2026-12-26 · 1.0.32-1: resume safety check (AC-17, the owner's handoff)
 
 **Stage:** source committed locally, package built; see `dist/resume-safety/review.html` for whether it is installed. Not pushed, no release.

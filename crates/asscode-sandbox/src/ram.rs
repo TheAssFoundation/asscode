@@ -39,6 +39,32 @@ impl RamScope {
         }
     }
 
+    /// Processor threads the scope may use at once (CPUQuota, in whole threads).
+    pub fn threads(self) -> u64 {
+        match self {
+            Self::Small => 2,
+            // The owner's build size: 4 cores, 8 threads.
+            Self::Build | Self::Vm => 8,
+        }
+    }
+
+    /// MemoryHigh, MemoryMax and MemorySwapMax in MiB. Files in the private /tmp count too, so a build scope must
+    /// hold a whole build tree: the build slows down at "high" and only the scope is stopped at "max".
+    pub fn memory_mib(self) -> (u64, u64, u64) {
+        match self {
+            Self::Small => (768, 1024, 64),
+            Self::Build | Self::Vm => (24 * 1024, 32 * 1024, 16 * 1024),
+        }
+    }
+
+    /// Size limit of the private /tmp in bytes (a ceiling, not a reservation).
+    pub fn tmp_bytes(self) -> u64 {
+        match self {
+            Self::Small => 8 << 30,
+            Self::Build | Self::Vm => 24 << 30,
+        }
+    }
+
     pub(super) fn command(self) -> Result<(Command, File)> {
         // Match the native tools/ram slot. Overlay file locks don't cover other mounts, and
         // systemd can retain the previous unit name briefly after its last process exited.
@@ -51,10 +77,8 @@ impl RamScope {
             .open(format!("{runtime}/asscode-ram.lock"))
             .context("RAM jobs require a systemd user session")?;
         slot.try_lock().context("another RAM build or guest owns the slot")?;
-        let (high, max, swap, cpu) = match self {
-            Self::Small => (768_u64, 1024_u64, 64_u64, 55),
-            Self::Build | Self::Vm => (3072, 4096, 256, 80),
-        };
+        let (high, max, swap) = self.memory_mib();
+        let cpu = self.threads() * 100;
         let mut command = Command::new("/usr/bin/systemd-run");
         command
             .env_clear()
