@@ -2248,6 +2248,27 @@ async fn rules_are_read_only(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_
     fs::write(ws.join("AGENTS.md"), "RULE ONE: be careful.\n")?;
     fs::create_dir_all(ws.join("rulesub"))?;
     fs::write(ws.join("rulesub/CLAUDE.md"), "RULE TWO\n")?;
+    // The failure ledger: a turn that runs into an error other turns had is told so, and what worked then.
+    let missing = "ls /no-such-ledger-place";
+    for turn in 1..=2 {
+        let (config, _) = write_config(fixture, "ledger", &["bash"])?;
+        let mut job: JobConfig = serde_json::from_slice(&fs::read(&config)?)?;
+        let run = fixture.root.join(format!("ledger-turn-{turn}"));
+        fs::create_dir_all(&run)?;
+        job.audit = run.join("tools.jsonl");
+        fs::write(&config, serde_json::to_vec(&job)?)?;
+        let client = connect(exe, &config).await?;
+        let failed = call(&client, "bash", json!({"command": missing})).await?;
+        let warned = text(&failed).contains("[AssCode: known failure]");
+        let (name, right) = if turn == 1 {
+            let worked = call(&client, "bash", json!({"command": "ls /usr"})).await?;
+            ("a first failure is only counted", !warned && worked.is_error != Some(true))
+        } else {
+            ("a known failure is named with what worked", warned && text(&failed).contains("afterwards: ls /usr"))
+        };
+        suite.check("bash", name, right && failed.is_error == Some(true), text(&failed));
+        client.cancel().await?;
+    }
     let (config, _) = write_config(fixture, "rules", &crate::TOOLS)?;
     let client = connect(exe, &config).await?;
     let unchanged = || {

@@ -1,8 +1,8 @@
 use crate::{
     APP_ID,
     backend::{
-        Action, Backend, PAGE_CHAT, PAGE_GITHUB, PAGE_HISTORY, PAGE_MEMORY, PAGE_QUEUE, PAGE_REVIEW, PAGE_SETTINGS,
-        PAGE_USAGE, Row, View, brief_prompt, is_task_page,
+        Action, Backend, PAGE_CHAT, PAGE_FAILURES, PAGE_GITHUB, PAGE_HISTORY, PAGE_MEMORY, PAGE_QUEUE, PAGE_REVIEW,
+        PAGE_SETTINGS, PAGE_USAGE, Row, View, brief_prompt, is_task_page,
     },
     layout::Layout,
 };
@@ -401,6 +401,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         (3, "Folders"),
         (PAGE_GITHUB, "GitHub"),
         (PAGE_MEMORY, "Memory"),
+        (PAGE_FAILURES, "Failures"),
         (PAGE_USAGE, "Usage"),
         (PAGE_SETTINGS, "Settings"),
     ] {
@@ -1680,6 +1681,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         notice.clone(),
     );
     stack.add_named(&memory_page, Some("memory"));
+    stack.add_named(&crate::failures_ui::build(store.clone(), notice.clone()), Some("failures"));
     let open_chat = Rc::clone(&chat_page.open);
     {
         let store = store.clone();
@@ -1750,6 +1752,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
                     PAGE_SETTINGS => "settings",
                     PAGE_CHAT => "chat",
                     PAGE_MEMORY => "memory",
+                    PAGE_FAILURES => "failures",
                     3 => "folders",
                     PAGE_GITHUB => "github",
                     _ => "browser",
@@ -2578,6 +2581,7 @@ impl Widgets {
             PAGE_CHAT => "Talk to a model. Each tab is one conversation it remembers.".into(),
             PAGE_USAGE => "Usage Meter readings for Claude and OpenAI.".into(),
             PAGE_MEMORY => "What models remember about each workspace between sessions.".into(),
+            PAGE_FAILURES => "What keeps going wrong, counted by AssCode itself.".into(),
             _ => String::new(),
         };
         self.heading.set_text(&heading);

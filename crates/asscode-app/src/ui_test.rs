@@ -828,6 +828,32 @@ fn desktop_commits_real_operator_actions() {
         let path = PathBuf::from(path);
         wait_for(|| capture_view(&app_window, &child, &path).is_ok());
     }
+    // Failures: what came up in several turns is listed, worst first; Fixed and Ignore take it away.
+    use asscode_store::failures;
+    let lib = "error while loading shared libraries: libfoo.so.2: cannot open shared object file: No such file";
+    for (error, turns) in [("bash: line 4: rg: command not found", 2), (lib, 4), ("error: happened once", 1)] {
+        for turn in 0..turns {
+            let (id, _) =
+                failures::record(&store, "bash", error, "foo --old", &workspace, &format!("turn {turn}")).unwrap();
+            failures::worked(&store, &id, "foo --new").unwrap();
+        }
+    }
+    widget::<gtk::ToggleButton>(&root, "nav-12").set_active(true);
+    wait_for(|| widget::<gtk::Label>(&root, "failure-error").text().contains("libfoo.so.2"));
+    assert!(widget::<gtk::Label>(&root, "failure-error").selection_bounds().is_none());
+    assert!(!widget::<gtk::ToggleButton>(&root, "nav-7").is_active());
+    if let Some(path) = std::env::var_os("ASSCODE_DESKTOP_PROOF_FAILURES") {
+        let child = window.child().unwrap().downcast::<gtk::Box>().unwrap();
+        let app_window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
+        let path = PathBuf::from(path);
+        wait_for(|| capture_view(&app_window, &child, &path).is_ok());
+    }
+    widget::<gtk::Button>(&root, "failure-fixed").emit_clicked();
+    wait_for(|| widget::<gtk::Label>(&root, "failure-error").text().contains("rg: command not found"));
+    assert_eq!(failures::load(&store).len(), 2, "gone from the list");
+    widget::<gtk::Button>(&root, "failure-ignore").emit_clicked();
+    wait_for(|| widget::<gtk::Label>(&root, "failures-none").is_visible());
+    assert_eq!(failures::load(&store).iter().filter(|each| each.ignored).count(), 1);
     // A model's question: the window shows it; picking an option and Answer hands that answer back.
     let options = vec![
         asscode_store::questions::Choice {

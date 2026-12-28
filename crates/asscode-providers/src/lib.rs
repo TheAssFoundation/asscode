@@ -1131,9 +1131,27 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
                 given.text.push_str(&format!("\n\n{memory}"));
             }
         }
+        // Notes filed under a folder around or inside these are found by searching only.
+        let near: usize = asscode_store::memory::places(&access.store, workspace, &profile.folders)
+            .iter()
+            .filter(|place| !places.contains(place))
+            .map(|place| {
+                asscode_store::memory::load(&access.store, place).notes.len()
+                    + asscode_store::memory::archived(&access.store, place).len()
+            })
+            .sum();
+        if near > 0 {
+            given.text.push_str(&format!(
+                "\n\n{near} more memory notes are filed under folders around or inside yours; search them with the recall tool."
+            ));
+        }
         if local {
             given.text.push_str("\nRead project documentation first. Only foreground Bash is available. No network shell or desktop access. Never print secrets.");
             return given;
+        }
+        let failures = asscode_store::failures::as_instructions(&access.store, workspace);
+        if !failures.is_empty() {
+            given.text.push_str(&format!("\n\n{failures}"));
         }
         let settings = asscode_store::settings::load(&access.store);
         given.text.push_str(&format!(

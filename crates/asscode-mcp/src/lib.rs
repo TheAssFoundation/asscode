@@ -156,6 +156,8 @@ struct State {
     local: bool,
     last_failed: Mutex<Option<(String, String)>>,
     references: Mutex<Vec<String>>,
+    /// Failures of this turn for which no working command is known yet: (ledger id, failed command).
+    unsolved: Mutex<Vec<(String, String)>>,
     profile: Profile,
     fingerprint: String,
     scope: String,
@@ -713,6 +715,7 @@ impl AssCodeTools {
                 local: config.local,
                 last_failed: Mutex::new(None),
                 references: Mutex::new(Vec::new()),
+                unsolved: Mutex::new(Vec::new()),
                 profile,
                 scope,
                 fingerprint,
@@ -2165,6 +2168,41 @@ impl AssCodeTools {
         self.tool_router.list_all().into_iter().map(|tool| tool.name.into_owned()).collect()
     }
 
+    /// Keep the failure ledger: count this call if it failed, and return a warning if other turns failed the same way.
+    /// Trouble with the ledger never touches the call itself.
+    fn count_failure(&self, tool: &str, command: &str, result: &CallToolResult) -> Option<String> {
+        use asscode_store::failures;
+        // Talking to the owner is no failure, whatever comes of it.
+        if matches!(tool, "ask_owner" | "tell_owner") {
+            return None;
+        }
+        let store = &self.state.store;
+        if result.is_error != Some(true) {
+            if !command.is_empty() && result.content.iter().filter_map(|c| c.as_text()).any(|t| ended_well(&t.text)) {
+                let mut unsolved = self.state.unsolved.lock().unwrap();
+                unsolved.retain(|(id, failed)| {
+                    let solves = failures::same_program(failed, command);
+                    if solves {
+                        let _ = failures::worked(store, id, command);
+                    }
+                    !solves
+                });
+            }
+            return None;
+        }
+        let text = result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect::<Vec<_>>();
+        let text = text.join("\n");
+        let error = failures::error_line(programs_part(&text)?)?;
+        let run = self.run_dir().display().to_string();
+        let (id, known) = failures::record(store, tool, &error, command, self.workspace(), &run).ok()?;
+        if !command.is_empty() {
+            let mut unsolved = self.state.unsolved.lock().unwrap();
+            unsolved.retain(|(each, _)| *each != id);
+            unsolved.push((id, command.to_owned()));
+        }
+        known.map(|known| failures::warning(&known))
+    }
+
     fn workspace(&self) -> &Path {
         &self.state.profile.workspace
     }
@@ -3492,6 +3530,21 @@ impl AssCodeTools {
     }
 }
 
+/// A failed result without what AssCode itself adds after a command's output. None when the call only waits for the
+/// owner's permission, which is no failure.
+fn programs_part(text: &str) -> Option<&str> {
+    if !text.contains("exit status ") {
+        return (!text.contains("approval") && !text.contains("the owner")).then_some(text);
+    }
+    let end = ["\n--- workspace changes ---", DESKTOP_NOTE].iter().filter_map(|own| text.rfind(own)).min();
+    Some(&text[..end.unwrap_or(text.len())])
+}
+
+/// A command that ran to its end and succeeded (not one that was only started).
+fn ended_well(text: &str) -> bool {
+    text.contains("exit status 0\n")
+}
+
 /// Only an observed command failure can suppress a repeat. A transient read or a changed workspace can warrant another check.
 pub fn stale_shell_failure(text: &str) -> bool {
     text.contains("exit status ")
@@ -3559,6 +3612,7 @@ impl ServerHandler for AssCodeTools {
         journal::done(&dir, &journal_id, !failed);
         let mut reply = reply?;
         if let rmcp::model::CallToolResponse::Complete(result) = &mut reply {
+            let known = self.count_failure(&tool, command.as_deref().unwrap_or_default(), result);
             if shell
                 && updates::pending(self.state.audit_path.parent().unwrap()).is_empty()
                 && result.is_error == Some(true)
@@ -3574,6 +3628,9 @@ impl ServerHandler for AssCodeTools {
                     0,
                     ContentBlock::text(format!("[AssCode updates]\n{}\n[Tool result follows]", updates.join("\n"))),
                 );
+            }
+            if let Some(known) = known {
+                result.content.insert(0, ContentBlock::text(format!("{known}\n[Tool result follows]")));
             }
         }
         Ok(reply)

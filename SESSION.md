@@ -1,5 +1,17 @@
 # Session
 
+## 2026-12-28 · 1.0.42-1: failure ledger (AC-10), recall across folders (AC-35)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.42-1.
+
+**Done:** `failures.rs` (store), counted in `call_tool` of asscode-mcp, warning in the failed result, repeat offenders in the instructions, Failures page. `memory::places`: the owner's chat on a list of folders found no meter notes, as they are filed under `/home/gamer`.
+
+**Checked:** Clippy, workspace tests, 234 tool checks, window test with picture, live with Claude Haiku (`dist/failures/`). The error finder was tried on 374 real failed results from past sessions; that showed AssCode's own desktop note being counted as an error (fixed). **Not checked:** local models.
+
+**Learned:** `asscode qualify` from `target/debug` replaces the installed program's record; set a private XDG_DATA_HOME.
+
+**Next:** finish check (AC-11), read-only helpers, hidden browser.
+
 ## 2026-12-28 · 1.0.41-1: models search all memory notes (AC-35)
 
 **Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.41-1.

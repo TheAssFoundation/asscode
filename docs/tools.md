@@ -58,6 +58,15 @@ saved for the parent and for each folder. Instructions from other apps the owner
 | `list_commands` | lists the policy's registered commands | |
 | `run_command` | runs a registered command by name in the sandbox | runs an approval-required command before the owner allows it once |
 
+**Known failures.** The tool server counts failed calls in `failures.json` in the store: the program's own error line (at most
+240 characters, anything that looks like a secret hidden), in how many turns and jobs it came up, the last short command that
+failed and one with the same program that succeeded later in that turn. The same error with other numbers or folders counts as
+the same failure. A command that only exits with an error code and says nothing (a search without a match) is not counted, nor
+are compile errors, questions to the owner and permission waits. A call that fails in a way other turns already met is
+answered with that count and what worked; what came up in three or more turns of a workspace in the last 30 days is named in
+the instructions of new chats there. Models cannot write to the ledger. The **Failures** page lists what came up at least
+twice, to mark as fixed or ignore.
+
 By default `bash` runs `/usr/bin/bash -c` in bwrap over an overlay: the real workspace is the read-only lower layer and every
 write lands in the job's own upper layer, so nothing is copied up front (a 224 GB Unreal project costs nothing).
 No network by default (own namespace plus a seccomp socket filter), read-only `/usr`, private `/tmp`, no home, all

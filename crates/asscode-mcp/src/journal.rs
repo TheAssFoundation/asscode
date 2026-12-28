@@ -945,6 +945,17 @@ mod tests {
     }
 
     #[test]
+    fn asscodes_own_notes_are_not_a_programs_error() {
+        let own = format!("exit status 1\n--- stdout ---\n\n--- stderr ---\n\n{}\n", crate::DESKTOP_NOTE);
+        assert_eq!(asscode_store::failures::error_line(crate::programs_part(&own).unwrap()), None);
+        let sandboxed = "exit status 2\n--- stdout ---\n\n--- stderr ---\nls: cannot access 'x': No such file\n\n--- \
+                         workspace changes ---\nnone\n(3 path(s) masked by the owner's hidden list)\n";
+        let line = asscode_store::failures::error_line(crate::programs_part(sandboxed).unwrap());
+        assert_eq!(line.as_deref(), Some("ls: cannot access 'x': No such file"));
+        assert_eq!(crate::programs_part("waiting for approval #3"), None);
+    }
+
+    #[test]
     fn a_commit_in_flight_is_looked_up() {
         let root = tempfile::tempdir().unwrap();
         let ws = root.path().join("ws");

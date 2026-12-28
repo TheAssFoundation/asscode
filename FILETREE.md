@@ -115,6 +115,10 @@ asscode/
 - packaging/release-notes/v1.0.39-1.md  # 1.0.39: long chats are fast again, Skip to end
 - packaging/release-notes/v1.0.40-1.md  # 1.0.40: several decisions in one window
 - packaging/release-notes/v1.0.41-1.md  # 1.0.41: models search all memory notes
+- packaging/release-notes/v1.0.42-1.md  # 1.0.42: known failures, recall across folders
+- crates/asscode-store/src/failures.rs  # the failure ledger
+- crates/asscode-app/src/failures_ui.rs  # the Failures page
+- dist/failures/: logs and picture of 1.0.42-1; local, not in git
 - dist/memory-search/: logs of 1.0.41-1; local, not in git
 - dist/bundled-decisions/: window pictures, logs and test script of 1.0.40-1; local, not in git
 - dist/long-chat/: evidence of 1.0.39-1 (review.html, test.sh for window tests on an invisible display, build.sh, install.sh, undo.sh, logs, pictures, clip); local, not in git

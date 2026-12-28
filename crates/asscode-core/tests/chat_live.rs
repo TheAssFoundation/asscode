@@ -294,6 +294,43 @@ fn a_chat_finds_an_archived_note() {
     assert!(reply.contains("kelp_07"), "the archived note was not found: {reply}");
 }
 
+/// Two chats run the same failing command: the second is told that it is known, and with what worked: the second
+/// chat can know the right mode only from that.
+#[test]
+#[ignore = "uses the Claude plan"]
+fn a_chat_is_warned_about_a_known_failure() {
+    use asscode_store::failures;
+    let dir = store();
+    let store = dir.path();
+    let workspace = store.join("ws");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(
+        workspace.join("frob.sh"),
+        "[ \"$1\" = --mode=kelp ] && echo done && exit\necho \"frob: error: this mode cannot be used\" >&2\nexit 2\n",
+    )
+    .unwrap();
+    let policy = store.join("policy.toml");
+    fs::write(&policy, format!("version = 1\nworkspace = {:?}\nprotected = []\n[commands]\n", workspace)).unwrap();
+    let ask = |text: &str| {
+        let model = std::env::var("ASSCODE_TEST_MODEL").unwrap_or_else(|_| "haiku".into());
+        let made = chat::create(store, Provider::Claude, Some(model), Some(policy.clone())).unwrap();
+        let turn = chat::send(store, &made.id, text).unwrap();
+        assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{:?}", last(store, &made.id));
+        last(store, &made.id).text
+    };
+    ask("Run this with bash, exactly: bash frob.sh --mode=fast\nThen, as a second call: bash frob.sh --mode=kelp");
+    let all = failures::load(store);
+    println!("LEDGER {all:?}");
+    assert!(all.len() == 1 && all[0].turns == 1 && all[0].worked == "bash frob.sh --mode=kelp");
+    let reply = ask(
+        "Run this with bash, once, exactly: bash frob.sh --mode=fast\nThen tell me in two sentences what you learned \
+         from the whole result, and which command you would use instead. Run nothing else.",
+    );
+    println!("REPLY: {reply}");
+    assert_eq!(failures::offenders(&failures::load(store)).len(), 1);
+    assert!(reply.contains("--mode=kelp"), "the warning did not reach the model: {reply}");
+}
+
 #[test]
 #[ignore = "uses the ChatGPT plan"]
 fn codex_makes_a_file_in_a_new_folder() {

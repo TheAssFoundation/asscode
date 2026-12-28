@@ -217,7 +217,8 @@ them per workspace to edit, delete or add your own. Models get the pinned notes 
 the newest others, 32 KiB together; the oldest unpinned notes make room and move to an archive.
 **Pin** keeps a rule or decision for good (up to 16 KiB of pins), and the archive on that page
 lists the older notes to pin again. Models search all notes, the archived ones
-too, with the `recall` tool. With *Keep SESSION.md and
+too, with the `recall` tool. The **Failures** page lists errors that keep coming back across
+chats, counted by AssCode itself; a model that runs into a known one is told so, with what worked last time. With *Keep SESSION.md and
 FILETREE.md up to date* on, models with tools maintain those two files.
 Models can look at pictures (renders, screenshots) with `view_image`. Long
 commands (renders, bakes, builds) can run as background jobs that keep going

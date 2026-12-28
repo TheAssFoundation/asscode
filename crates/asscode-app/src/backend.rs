@@ -125,6 +125,7 @@ pub const PAGE_CHAT: i32 = 8;
 pub const PAGE_MEMORY: i32 = 9;
 pub const PAGE_USAGE: i32 = 10;
 pub const PAGE_GITHUB: i32 = 11;
+pub const PAGE_FAILURES: i32 = 12;
 
 pub fn is_task_page(page: i32) -> bool {
     matches!(page, PAGE_QUEUE | PAGE_REVIEW | PAGE_HISTORY)
@@ -715,6 +716,7 @@ impl Backend {
             PAGE_SETTINGS => view.title = "Settings".into(),
             PAGE_CHAT => view.title = "Chat".into(),
             PAGE_MEMORY => view.title = "Memory".into(),
+            PAGE_FAILURES => view.title = "Failures".into(),
             _ => bail!("unrecognized desktop view"),
         }
         Ok(view)
