@@ -2163,6 +2163,7 @@ c=socket.socket(); c.connect(s.getsockname()); print('LOOP-OK')\" 2>&1; \\
         "steering delivered once, in a separate block on the next tool result",
         next.content.len() == 2
             && text(&next).contains("Owner correction (applies now): Keep the empty case")
+            && text(&next).contains(crate::updates::RULES_FIRST)
             && text(&later) == "hello world\n"
             && crate::updates::pending(&fixture.root).is_empty(),
         text(&next),

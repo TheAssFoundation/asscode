@@ -153,6 +153,7 @@ pub(crate) fn context(store: &Path, key: &str, current: Option<&Path>) -> Result
             }
         }
         body.push("Resume at the first outstanding step. If offered, check bash_job action list before starting another build.".into());
+        body.push(updates::RULES_FIRST.into());
     }
     for text in corrections.iter().rev().take(4).rev() {
         body.push(format!("Owner correction: {text}"));
@@ -221,6 +222,7 @@ mod tests {
             assert!(text.contains(required), "{text}");
         }
         assert!(!text.contains("other task") && !text.contains("different step"));
+        assert!(text.contains(updates::RULES_FIRST), "a job tried again checks the rules before it carries on");
         Ok(())
     }
 }

@@ -137,16 +137,22 @@ Check it against the project, then use the normal tool. Never include secrets.
 ### RAM profiles
 
 Ordinary sandboxed Bash has a private 256 MiB `/tmp`. For a larger build, pass `ram_scope` to `bash`.
-Each profile has a fresh tmpfs including `/tmp/opencode` (8 GiB for `small`, 24 GiB for `build` and `vm`). Inside,
+Each profile has a fresh tmpfs including `/tmp/opencode` (2 GiB for `small`, 24 GiB for `build` and `vm`). Inside,
 `CARGO_TARGET_DIR` is `/tmp/opencode/cargo-target` and `CARGO_BUILD_JOBS`, `MAKEFLAGS` and `ASSCODE_JOBS` carry the
 profile's thread count, so a build lands in RAM (zram-backed where the machine has it) and not on the drive. The size is a filesystem
 ceiling, not a reservation: the memory and swap limits below cover files there **and** processes.
 
 | `ram_scope` | Memory high / max | Swap max | Processor threads | `/dev/kvm` |
 | --- | --- | --- | --- | --- |
-| `small` | 768 MiB / 1 GiB | 64 MiB | 2 | No |
+| `small` | 4 GiB / 4 GiB | 64 MiB | 2 | No |
 | `build` | 24 GiB / 32 GiB | 16 GiB | three quarters of the computer's (12 of 16) | No |
 | `vm` | 24 GiB / 32 GiB | 16 GiB | all | Requires the KVM setting and host device access |
+
+`small` has no slowing-down zone (high equals max): between the two a command only waits for memory, so what does not
+fit is ended at once. Every RAM sandbox is watched at its limit while it runs. When the limit played a part, the result
+ends with a line that says so (how far it got, how long it waited for memory, whether the kernel ended processes) and
+what to use instead; a `small` command that does little but wait for memory for 30 seconds is stopped. `/ram` is the
+folder named by `$ASSCODE_RAM_HOST` on the desktop: a finished package leaves RAM by a desktop `cp` from there.
 
 Example from the root of a Kernel Foundry workspace:
 

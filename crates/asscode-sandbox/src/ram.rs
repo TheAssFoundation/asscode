@@ -56,17 +56,21 @@ impl RamScope {
 
     /// MemoryHigh, MemoryMax and MemorySwapMax in MiB. Files in the private /tmp count too, so a build scope must
     /// hold a whole build tree: the build slows down at "high" and only the scope is stopped at "max".
+    /// A small scope has no slowing-down zone: between "high" and "max" a command only waits for memory (28 Dec
+    /// 2026: 15 minutes of it at 768 of 1024 MiB), so what does not fit ends at once. These are ceilings, not
+    /// reservations: an idle scope costs nothing.
     pub fn memory_mib(self) -> (u64, u64, u64) {
         match self {
-            Self::Small => (768, 1024, 64),
+            Self::Small => (4096, 4096, 64),
             Self::Build | Self::Vm => (24 * 1024, 32 * 1024, 16 * 1024),
         }
     }
 
-    /// Size limit of the private /tmp in bytes (a ceiling, not a reservation).
+    /// Size limit of the private /tmp in bytes (a ceiling, not a reservation). Never more than the scope's memory:
+    /// its files are memory.
     pub fn tmp_bytes(self) -> u64 {
         match self {
-            Self::Small => 8 << 30,
+            Self::Small => 2 << 30,
             Self::Build | Self::Vm => 24 << 30,
         }
     }
@@ -109,6 +113,16 @@ impl RamScope {
             .arg((cpu * 1000).to_string());
         Ok((command, slot))
     }
+}
+
+#[test]
+fn a_private_tmp_fits_in_its_scopes_memory() {
+    for scope in [RamScope::Small, RamScope::Build, RamScope::Vm] {
+        let (high, max, _) = scope.memory_mib();
+        assert!(high <= max && scope.tmp_bytes() <= max << 20, "{}", scope.name());
+    }
+    let (high, max, _) = RamScope::Small.memory_mib();
+    assert_eq!(high, max, "a small scope ends what does not fit instead of making it wait");
 }
 
 #[test]

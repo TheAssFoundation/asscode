@@ -522,6 +522,8 @@ pub fn run(
                     // full note out of RESULT_LIMIT, even when the command fails.
                     pending = updates::pending(dir);
                     for path in &pending {
+                        // (No rule-check line here: a local model's prompt budget has no room for it beside a
+                        // correction of full length.)
                         required.push_str(&format!("\nOwner correction (applies now): {}", fs::read_to_string(path)?));
                     }
                     reply

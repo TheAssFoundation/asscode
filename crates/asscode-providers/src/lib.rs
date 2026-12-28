@@ -1161,7 +1161,10 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
              - Sandboxed bash runs at the folders' real paths ({}; /workspace links there), so absolute paths in scripts, project \
              files and logs work. It starts in that folder. Each sandbox gets a fresh, empty /tmp; /ram is a \
              folder in RAM that stays from one call to the next (removed after 30 idle minutes): build there, never in the \
-             project folder on the drive (CARGO_TARGET_DIR already points to /ram/cargo-target). Git-ignored pages, \
+             project folder on the drive (CARGO_TARGET_DIR already points to /ram/cargo-target). A finished package or \
+             other large result leaves RAM by a copy: /ram is the folder $ASSCODE_RAM_HOST names (echo it in the sandbox) \
+             on the desktop, so `cp` it from there with a desktop command; never build a second time on the drive to \
+             get a result out. Git-ignored pages, \
              pictures, logs and scripts a command writes come back to the folders; other ignored output stays in the \
              sandbox. Tests that open sockets: bash with private_net: true (loopback only, listening allowed). Commit \
              with patch_files action commit (paths, message); the sandbox never writes .git. Debuggers \
@@ -1177,7 +1180,7 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
              result with bash_job and its id (wait_secs to wait; action stop requests cancellation, then check status).\n\
              - Sandboxed bash {} the GPU{} and {} the network{}.\n\
              - For builds and tools/ram use sandboxed bash with ram_scope: \"build\" (most processor threads, see $ASSCODE_JOBS; 24 GiB private /tmp, 32 GiB \
-             memory cap; Cargo builds there land in RAM, not on the drive), \"small\" for light checks (2 threads, 1 GiB), or \"vm\" only for KVM guest boots (every thread) \
+             memory cap; Cargo builds there land in RAM, not on the drive), \"small\" for light checks only (2 threads, 4 GiB; no renders, encodes or builds: what does not fit is ended), or \"vm\" only for KVM guest boots (every thread) \
              (KVM setting: {}). Read the project's recipes first. Do not combine ram_scope and desktop.\n\
              - For host-only work use bash with desktop: true (currently {}; controlled in Settings). \
              Do not ask to enable desktop commands or KVM. When off, use the sandbox for supported work. \

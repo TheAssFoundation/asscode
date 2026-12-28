@@ -132,6 +132,74 @@ const NETWORK_QUESTION_WAIT: Duration = Duration::from_secs(90);
 const DESKTOP_NOTE: &str = "Desktop commands run outside the sandbox. Changes are immediate, not tracked, and cannot \
                             be undone by AssCode.";
 
+/// Said with the result of a desktop command that starts a build (28 Dec 2026: a kernel was built twice on the
+/// drive through desktop commands, against the owner's rule, and the rule was read only afterwards).
+const BUILD_ON_DESKTOP: &str = "[AssCode] This desktop command looks like a build. The owner's rule: builds run in the \
+                                RAM sandbox (bash with ram_scope: \"build\"; output in /ram, copied out from the folder \
+                                $ASSCODE_RAM_HOST names), not through desktop commands and not on the drive. If this \
+                                one cannot run in the sandbox, say why in your report. Otherwise stop it by its exact \
+                                process IDs and run it there.\n";
+
+/// A command line that starts a compiler-heavy build: make, ninja, makepkg, cargo, cmake --build, meson compile, or
+/// a script named build*.sh. Text in single quotes is not looked at (a grep for "make -j" is not a build).
+fn looks_like_build(command: &str) -> bool {
+    static BUILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?x)
+            (?: ^ | [;&|(\n"] | \b(?:time|nice|exec|env|then|do|sudo|pkexec)\s ) \s*
+            (?: makepkg\b | ninja\b | make\s+-j | make\s*(?:$|[;&|)"\n])
+              | cargo\s+(?:build|test|check|clippy|install|run)\b
+              | cmake\s+--build\b | meson\s+compile\b )
+            | (?: \b(?:bash|sh|source|exec)\s+(?:-[a-mo-zA-Z]\S*\s+)* | (?:^|[;&|("\n])\s*(?:\w+=\S*\s+)* \.?/? ) [\w./$\{}-]* \bbuild[\w-]*\.sh\b
+            "#,
+        )
+        .expect("build pattern")
+    });
+    let mut quoted = false;
+    let seen: String = command
+        .chars()
+        .filter(|c| {
+            if *c == '\'' {
+                quoted = !quoted;
+                false
+            } else {
+                !quoted
+            }
+        })
+        .collect();
+    BUILD.is_match(&seen)
+}
+
+#[test]
+fn a_build_on_the_desktop_is_recognised_and_looking_at_one_is_not() {
+    for build in [
+        // The command of 28 Dec, shortened.
+        r#"R=/mnt/x/runs/frl; mkdir -p $R/work; setsid -f bash -c "cd $D && LV=-stock-144 WORK=$R/work JOBS=6 bash ./build.sh > $R/logs/build.log 2>&1""#,
+        "cd linux && make -j6 bzImage",
+        "cd pkg && makepkg -s --noconfirm",
+        "cargo build --release",
+        "cd ~/proj && time cargo test",
+        "bash scripts/build-package.sh mesmerize-settings",
+        "cmake --build out",
+        "cd x; make",
+        "./build.sh",
+        "$D/build-all.sh",
+    ] {
+        assert!(looks_like_build(build), "{build}");
+    }
+    for other in [
+        "ls -la; git status --short",
+        "tail -3 $R/logs/build.log",
+        "ps -eo pid,args | grep -E 'build.sh|make -j' | grep -v grep",
+        "echo make sure it is there; pacman -Q asscode",
+        "bash -n $D/build.sh && echo syntax ok",
+        "cat scripts/build-package.sh",
+        "sed -n 1,20p Makefile",
+    ] {
+        assert!(!looks_like_build(other), "{other}");
+    }
+}
+
 /// Written by the provider runner for one job, read by `asscode _mcp CONFIG`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -355,7 +423,7 @@ pub struct BashArgs {
     pub desktop: bool,
     #[schemars(
         with = "Option<String>",
-        description = "Optional RAM sandbox: build (three quarters of the processor threads, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (2 threads, 1 GiB, 8 GiB /tmp) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
+        description = "Optional RAM sandbox: build (three quarters of the processor threads, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (light checks only: 2 threads, 4 GiB memory including its 2 GiB /tmp; a command that needs more is ended and the result says so) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
     )]
     pub ram_scope: Option<RamScope>,
     #[schemars(
@@ -1348,12 +1416,15 @@ impl AssCodeTools {
             }
             None => args,
         };
+        // A build on the desktop is named at once, in the result the model reads next (not left to the rules alone).
+        let named =
+            |text: String| if args.desktop && looks_like_build(&args.command) { text + BUILD_ON_DESKTOP } else { text };
         if args.background {
-            return self.start_background(args, audit).map(|text| (text, true));
+            return self.start_background(args, audit).map(|text| (named(text), true));
         }
         let timeout = Duration::from_secs(args.timeout_secs.unwrap_or(120).clamp(1, 1800));
         if args.desktop {
-            return self.run_on_desktop(&args.command, timeout);
+            return self.run_on_desktop(&args.command, timeout).map(|(text, ok)| (named(text), ok));
         }
         let job = self.state.undo.parent().ok_or("no job folder")?.to_path_buf();
         // One command at a time on this turn's overlay: two at the same moment made one of them fail with "bwrap:
@@ -1375,6 +1446,9 @@ impl AssCodeTools {
             output.stderr,
             if output.output_truncated { "\n[output truncated]" } else { "" }
         );
+        if !output.note.is_empty() {
+            text.push_str(&format!("{}\n", output.note));
+        }
         let (report, unchanged) = {
             let _guard = self.edit_lock().map_err(|error| error.to_string())?;
             if let Some((_, _, id)) = &call {
@@ -3121,6 +3195,9 @@ impl AssCodeTools {
                     done.error
                 ));
             }
+            if !done.note.is_empty() {
+                text.push_str(&format!("{}\n", done.note));
+            }
             text.push_str(&format!("--- output (end) ---\n{}\n", background::output_tail(&dir, 12000)));
             // The first check after it ended applies its changes; later checks repeat that report.
             let applied = dir.join("applied.txt");
@@ -3804,7 +3881,7 @@ mod bash_apply {
         let tools = tools_over(ws.path(), store.path());
         fs::write(ws.path().join("locked"), "hidden")?;
         for (scope, limits) in
-            [(RamScope::Small, "1073741824\n67108864"), (RamScope::Build, "34359738368\n17179869184")]
+            [(RamScope::Small, "4294967296\n67108864"), (RamScope::Build, "34359738368\n17179869184")]
         {
             let job = tempfile::tempdir()?;
             let plan = tools.sandbox_plan(job.path(), Some(scope)).map_err(anyhow::Error::msg)?;
@@ -4143,6 +4220,7 @@ mod bash_apply {
                 timed_out: false,
                 stopped: false,
                 error: String::new(),
+                note: String::new(),
                 ended: 2,
             };
             fs::write(dir.join("spec.json"), serde_json::to_vec(&spec).unwrap()).unwrap();

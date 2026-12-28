@@ -53,6 +53,7 @@ asscode/
 │   │   └── src/lib.rs         # Provider calls and content-free model.progress markers for Claude job attempts
 │   ├── asscode-sandbox/       # Read-only snapshots, Linux process isolation and explicit desktop execution; spawn.rs refuses arguments Linux would refuse, by name
 │   │   ├── src/ram.rs         # Resource limits and verified user scope for sandboxed RAM builds and guest boots
+│   │   ├── src/memory.rs      # Watches a RAM sandbox at its memory limit: stops a stuck small one, says in the result what the limit did
 │   │   └── src/desktop.rs     # Opt-in host Bash, session environment, process-group supervision and output capture
 │   └── asscode-store/         # SQLite handoffs, sessions, command approvals, owner settings (settings.rs), memory notes (memory.rs), owner questions (questions.rs), folders to open for open_path (opens.rs), messages for tell_owner (announcements.rs)
 ├── docs/                      # Purpose, architecture, policy, providers, tools (MCP); screenshots/ for the README
@@ -118,7 +119,9 @@ asscode/
 - packaging/release-notes/v1.0.42-1.md  # 1.0.42: known failures, recall across folders
 - crates/asscode-store/src/failures.rs  # the failure ledger
 - crates/asscode-app/src/failures_ui.rs  # the Failures page
+- packaging/release-notes/v1.0.43-1.md  # 1.0.43: sandbox memory limit named, stopped turns not forgotten, rule check at every way in
 - dist/failures/: logs and picture of 1.0.42-1; local, not in git
+- dist/ingress/: build.sh, install.sh, logs and review page of 1.0.43-1; local, not in git
 - dist/memory-search/: logs of 1.0.41-1; local, not in git
 - dist/bundled-decisions/: window pictures, logs and test script of 1.0.40-1; local, not in git
 - dist/long-chat/: evidence of 1.0.39-1 (review.html, test.sh for window tests on an invisible display, build.sh, install.sh, undo.sh, logs, pictures, clip); local, not in git

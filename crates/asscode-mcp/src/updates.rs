@@ -2,6 +2,17 @@
 //! A note is claimed once, at a tool-result boundary, or carried into the next prompt.
 use super::*;
 
+/// Said at every point where a model takes up work it did not just begin itself: the continuation of a cut-off turn,
+/// a message after a stopped or failed turn, a job tried again, a correction from the owner in the middle of a turn.
+/// The rules are in the instructions of every start; this makes the model hold the work in flight against them
+/// before it carries on (28 Dec 2026: a continued turn went on with a kernel build on the drive and read the rule
+/// about builds in RAM only later).
+pub const RULES_FIRST: &str = "Rule check first: before you carry on, hold the work in flight against the owner's rules \
+in your instructions. They apply to what was begun earlier too, by you or by an earlier attempt: builds run in the RAM \
+sandbox (ram_scope: build), not through desktop commands and not on the drive; the project's BACKLOG.md comes first; \
+what the rules say must not be touched stays untouched. Stop or redo whatever breaks a rule, and say in your report \
+what you found.";
+
 /// With this private input file, AssCode itself drives the model loop and
 /// reserves prompt space for the owner separately from bounded tool output.
 pub const LOCAL_INPUT: &str = "local-owner-input.txt";
@@ -171,7 +182,7 @@ impl AssCodeTools {
             if let Ok(text) = fs::read_to_string(&path)
                 && fs::rename(&path, path.with_extension("sent")).is_ok()
             {
-                result.push(format!("Owner correction (applies now): {text}"));
+                result.push(format!("Owner correction (applies now): {text}\n{RULES_FIRST}"));
             }
         }
         for job in self.jobs(true) {

@@ -1,5 +1,19 @@
 # Session
 
+## 2026-12-28 · 1.0.43-1: sandbox memory limit, stopped turns, rule check at every way in (AC-36 to AC-39)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.43-1.
+
+**Why:** on 28 Dec another project (Anvil) sat at one worker for half an hour. A render ran in `ram_scope: small`, waited at its memory limit for 15 minutes and raised the machine-wide stall figure. The same morning a chat's first turn was stopped and the next message was answered without the request, and a continued turn built a kernel on the drive through desktop commands, twice, because nothing said how a RAM build's result reaches the drive.
+
+**Done:** `asscode-sandbox/src/memory.rs` (watch, note, stop), small scope 4 GiB with no waiting zone and a 2 GiB /tmp, `note` in the bash and bash_job results; `chat.rs` `unanswered` (what was asked goes with the next message); `updates::RULES_FIRST` in the continuation, after a stop, in a job tried again and with a mid-turn correction (not for local models: no room in their prompt); `looks_like_build` names a build on the desktop; `$ASSCODE_RAM_HOST`.
+
+**Checked:** Clippy, workspace tests, and live on scopes of its own (`memory::live_a_scope_at_its_limit_is_seen_from_outside`, run with `-- --ignored`): 5 GiB wanted in 4 = ended by the kernel after 0.7 s and named; a job that only waits = stopped after 30 s and named. Logs in `dist/ingress/`. **Not checked:** in a real chat on the installed program; the ignored test `ram_profiles_enforce_limits_inside_the_overlay` (the RAM slot was held by another chat's render all morning).
+
+**Learned:** never write `open(f,'w').write(g(open(f).read()))` in a helper script: the file is emptied before it is read. The one RAM slot for the whole computer is the next thing in the way: a six-hour render in one chat refuses every other chat's RAM sandbox.
+
+**Next:** owner installs (`bash ~/Documents/asscode/dist/ingress/install.sh`), then the live checks named in BACKLOG AC-36 to AC-39; then the queue for the RAM slot (proposal in `dist/ingress/review.html`), finish check (AC-11).
+
 ## 2026-12-28 · 1.0.42-1: failure ledger (AC-10), recall across folders (AC-35)
 
 **Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.42-1.
