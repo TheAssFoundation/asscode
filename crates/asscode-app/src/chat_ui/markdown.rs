@@ -31,7 +31,10 @@ fn style_code_boxes() {
     provider.load_from_data(
         ".code-block { background-color: #233344; border-radius: 8px; padding: 0 0 6px 0; }
          .code-block .code-bar { padding: 2px 6px 0 10px; }
-         .code-block .code-text { color: #edf6ff; }",
+         .code-block .code-text { color: #edf6ff; }
+         button.chat-over { background: #2f4a66; color: #edf6ff; border: 1px solid #6f8fb0; border-radius: 999px;
+             padding: 4px 16px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45); }
+         button.chat-over:hover { background: #3d5f82; }",
     );
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
@@ -174,6 +177,35 @@ pub(super) fn insert(view: &gtk::TextView, text: &str) {
     }
 }
 
+fn box_width(view: &gtk::TextView) -> i32 {
+    (view.width() - view.left_margin() - view.right_margin() - 28).max(120)
+}
+
+/// A text view lays its children out at their natural width, so its code boxes are given the view's width whenever
+/// that changes. (Never per frame: one callback that stays makes the window draw all the time.)
+pub(super) fn fit_code_boxes(view: &gtk::TextView, transcript: &gtk::ScrolledWindow) {
+    let (weak, waiting) = (view.downgrade(), std::rc::Rc::new(std::cell::Cell::new(false)));
+    transcript.hadjustment().connect_page_size_notify(move |_| {
+        if waiting.replace(true) {
+            return;
+        }
+        let (weak, waiting) = (weak.clone(), std::rc::Rc::clone(&waiting));
+        // After the layout that is going on now.
+        gtk::glib::idle_add_local_once(move || {
+            waiting.set(false);
+            let Some(view) = weak.upgrade() else { return };
+            let wanted = box_width(&view);
+            let mut next = view.first_child();
+            while let Some(child) = next {
+                if child.has_css_class("code-block") && child.width_request() != wanted {
+                    child.set_size_request(wanted, -1);
+                }
+                next = child.next_sibling();
+            }
+        });
+    });
+}
+
 fn code_box(view: &gtk::TextView, lang: &str, code: &str) -> gtk::Box {
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.add_css_class("code-block");
@@ -181,16 +213,7 @@ fn code_box(view: &gtk::TextView, lang: &str, code: &str) -> gtk::Box {
     frame.set_margin_bottom(6);
     frame.set_margin_start(14);
     frame.set_margin_end(14);
-    // A text view lays its children out at their natural width, so follow the view's width on each frame instead.
-    let frame_weak = frame.downgrade();
-    view.add_tick_callback(move |view, _clock| {
-        let Some(frame) = frame_weak.upgrade() else { return gtk::glib::ControlFlow::Break };
-        let wanted = (view.width() - view.left_margin() - view.right_margin() - 28).max(120);
-        if frame.width_request() != wanted {
-            frame.set_size_request(wanted, -1);
-        }
-        gtk::glib::ControlFlow::Continue
-    });
+    frame.set_size_request(box_width(view), -1);
 
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.add_css_class("code-bar");

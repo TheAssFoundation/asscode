@@ -41,10 +41,16 @@ impl RamScope {
 
     /// Processor threads the scope may use at once (CPUQuota, in whole threads).
     pub fn threads(self) -> u64 {
+        self.threads_of(std::thread::available_parallelism().map_or(8, |all| all.get() as u64))
+    }
+
+    /// Of a computer with `all` threads: a guest may use every one, a build leaves a quarter for everything else (and
+    /// keeps its memory use down). Both run at the lowest priority, so the desktop always comes first.
+    fn threads_of(self, all: u64) -> u64 {
         match self {
-            Self::Small => 2,
-            // The owner's build size: 4 cores, 8 threads.
-            Self::Build | Self::Vm => 8,
+            Self::Small => all.min(2),
+            Self::Build => (all * 3 / 4).max(1),
+            Self::Vm => all,
         }
     }
 
@@ -103,4 +109,10 @@ impl RamScope {
             .arg((cpu * 1000).to_string());
         Ok((command, slot))
     }
+}
+
+#[test]
+fn guests_get_every_thread_and_builds_leave_some() {
+    let of = |all| [RamScope::Small, RamScope::Build, RamScope::Vm].map(|scope| scope.threads_of(all));
+    assert_eq!((of(16), of(4), of(1)), ([2, 12, 16], [2, 3, 4], [1, 1, 1]));
 }

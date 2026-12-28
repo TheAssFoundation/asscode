@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-28 · 1.0.39-1: long chats are fast again, Skip to end (AC-31, AC-32, AC-33)
+
+**Stage:** committed locally on `recheck-on-open-and-refresh` (on top of 1.0.38-1), not pushed; installed only if `pacman -Q asscode` says 1.0.39-1.
+
+**Cause of the slowness:** the chat page counted undoable changes by reading every saved copy and making every diff each 350 ms (1.3 GB in the owner's long chat), read the whole conversation again each time, and had one per-frame callback per code box. **Done:** see BACKLOG and `packaging/release-notes/v1.0.39-1.md`.
+
+**Checked:** Clippy, 204 workspace tests, window tests on an invisible display with `dist/long-chat/test.sh` (before/after numbers in before.log, after.log), including `desktop_commits_real_operator_actions`, which only needs a display taller than 720 px (the script makes it 1280x1000). Evidence: `dist/long-chat/review.html`.
+
+**Next:** owner runs `dist/long-chat/install.sh` and restarts AssCode; look at a long chat; `ram_scope: build` should show `$ASSCODE_JOBS` 12.
+
 ## 2026-12-28 · 1.0.38-1: Claude jobs refused after the weekly reset
 
 **Stage:** committed locally on `recheck-on-open-and-refresh`, package built; installed only if `pacman -Q asscode` says 1.0.38-1. Not pushed.

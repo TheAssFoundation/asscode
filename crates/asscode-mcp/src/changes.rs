@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -155,22 +155,72 @@ fn unified(path: &str, before: &str, after: &str) -> String {
     text
 }
 
+/// How many changes can still be undone, from the file names alone: windows ask this several times a second, and the
+/// saved copies of a long chat can be more than a gigabyte.
+pub fn pending(undo: &Path) -> usize {
+    let (mut made, mut undone) = (0, 0);
+    for entry in fs::read_dir(undo).into_iter().flatten().flatten() {
+        match entry.path().extension().and_then(|ext| ext.to_str()) {
+            Some("json") => made += 1,
+            Some("undone") => undone += 1,
+            _ => {}
+        }
+    }
+    usize::saturating_sub(made, undone)
+}
+
+/// A saved copy for showing its diff: None for a binary file, known by a NUL near its start (as git does) without
+/// reading the rest.
+fn text(path: &Path) -> Option<String> {
+    let Ok(mut file) = fs::File::open(path) else { return Some(String::new()) };
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file).take(8192).read_to_end(&mut bytes).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    file.read_to_end(&mut bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// Every checkpoint of a job with its diff.
 pub fn changes(undo: &Path) -> Result<Vec<Change>> {
     list(undo)?
         .into_iter()
         .map(|checkpoint| {
             let seq = checkpoint.seq;
-            let before = fs::read(undo.join(format!("{seq}.before"))).unwrap_or_default();
-            let after = fs::read(undo.join(format!("{seq}.after"))).unwrap_or_default();
-            let diff = match (std::str::from_utf8(&before), std::str::from_utf8(&after)) {
-                (Ok(before), Ok(after)) => unified(&checkpoint.path, before, after),
-                _ => format!("binary change to {}\n", checkpoint.path),
+            let before = text(&undo.join(format!("{seq}.before")));
+            let diff = match before.and_then(|before| Some((before, text(&undo.join(format!("{seq}.after")))?))) {
+                Some((before, after)) => unified(&checkpoint.path, &before, &after),
+                None => format!("binary change to {}\n", checkpoint.path),
             };
             let undone = undo.join(format!("{seq}.undone")).exists();
             Ok(Change { checkpoint, undone, diff })
         })
         .collect()
+}
+
+/// When the folder of saved copies last changed; every new checkpoint and every undo changes it.
+pub fn stamp(undo: &Path) -> Option<SystemTime> {
+    fs::metadata(undo).and_then(|meta| meta.modified()).ok()
+}
+
+/// `changes` for a window that asks again and again: read once, and again only after something changed.
+#[derive(Default)]
+pub struct Seen(std::collections::HashMap<PathBuf, (Option<SystemTime>, Vec<Change>)>);
+
+impl Seen {
+    pub fn changes(&mut self, undo: &Path) -> &[Change] {
+        let now = stamp(undo);
+        if self.0.get(undo).is_none_or(|(then, _)| *then != now) {
+            self.0.insert(undo.to_owned(), (now, changes(undo).unwrap_or_default()));
+        }
+        &self.0[undo].1
+    }
+
+    /// Forget everything but these folders.
+    pub fn keep(&mut self, folders: &[PathBuf]) {
+        self.0.retain(|folder, _| folders.contains(folder));
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -386,4 +436,33 @@ fn restore(undo: &Path, workspace: &Path, pending: &[Checkpoint]) -> Result<Undo
         write_new(&undo.join(format!("{}.undone", checkpoint.seq)), b"")?;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn counting_and_showing_changes_reads_only_what_it_must() {
+        let dir = tempfile::tempdir().unwrap();
+        let undo = dir.path().join("undo");
+        assert_eq!(pending(&undo), 0);
+        record(&undo, Path::new("a.txt"), Some((b"one\n", 0o644)), b"two\n").unwrap();
+        record(&undo, Path::new("b.png"), Some((b"PNG\0\x01", 0o644)), b"PNG\0\x02").unwrap();
+        record_delete(&undo, Path::new("c.txt"), (b"gone\n", 0o644)).unwrap();
+        let mut seen = Seen::default();
+        let diffs: Vec<String> = seen.changes(&undo).iter().map(|change| change.diff.clone()).collect();
+        assert!(diffs[0].contains("-one") && diffs[0].contains("+two") && diffs[2].contains("-gone"), "{diffs:?}");
+        assert_eq!(diffs[1], "binary change to b.png\n");
+        // The count needs no contents at all, and an unchanged folder is not read again.
+        for name in ["1.before", "1.after"] {
+            fs::write(undo.join(name), "other\n").unwrap();
+        }
+        assert_eq!((pending(&undo), seen.changes(&undo)[0].diff.as_str()), (3, diffs[0].as_str()));
+        write_new(&undo.join("3.undone"), b"").unwrap();
+        assert_eq!(pending(&undo), 2);
+        assert!(seen.changes(&undo)[2].undone);
+        seen.keep(&[]);
+        assert!(seen.0.is_empty());
+    }
 }

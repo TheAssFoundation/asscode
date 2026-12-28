@@ -757,13 +757,7 @@ fn work(
 
 /// File changes this chat's tools made that can still be undone.
 pub fn undoable(store: &Path, id: &str) -> usize {
-    turns(store, id)
-        .iter()
-        .map(|(_, turn)| {
-            asscode_mcp::changes::changes(&turn.join("undo"))
-                .map_or(0, |changes| changes.iter().filter(|change| !change.undone).count())
-        })
-        .sum()
+    turns(store, id).iter().map(|(_, turn)| asscode_mcp::changes::pending(&turn.join("undo"))).sum()
 }
 
 pub fn undo(store: &Path, id: &str) -> Result<asscode_mcp::changes::UndoReport> {

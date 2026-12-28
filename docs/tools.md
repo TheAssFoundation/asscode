@@ -135,8 +135,8 @@ ceiling, not a reservation: the memory and swap limits below cover files there *
 | `ram_scope` | Memory high / max | Swap max | Processor threads | `/dev/kvm` |
 | --- | --- | --- | --- | --- |
 | `small` | 768 MiB / 1 GiB | 64 MiB | 2 | No |
-| `build` | 24 GiB / 32 GiB | 16 GiB | 8 (4 cores) | No |
-| `vm` | 24 GiB / 32 GiB | 16 GiB | 8 (4 cores) | Requires the KVM setting and host device access |
+| `build` | 24 GiB / 32 GiB | 16 GiB | three quarters of the computer's (12 of 16) | No |
+| `vm` | 24 GiB / 32 GiB | 16 GiB | all | Requires the KVM setting and host device access |
 
 Example from the root of a Kernel Foundry workspace:
 

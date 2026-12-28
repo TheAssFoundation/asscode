@@ -352,7 +352,7 @@ pub struct BashArgs {
     pub desktop: bool,
     #[schemars(
         with = "Option<String>",
-        description = "Optional RAM sandbox: build (8 processor threads, 32 GiB memory cap, 24 GiB private /tmp), small (2 threads, 1 GiB, 8 GiB /tmp) or vm (build plus owner-enabled /dev/kvm). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
+        description = "Optional RAM sandbox: build (three quarters of the processor threads, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (2 threads, 1 GiB, 8 GiB /tmp) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
     )]
     pub ram_scope: Option<RamScope>,
     #[schemars(
@@ -3623,10 +3623,9 @@ mod bash_apply {
         let store = tempfile::tempdir()?;
         let tools = tools_over(ws.path(), store.path());
         fs::write(ws.path().join("locked"), "hidden")?;
-        for (scope, limits) in [
-            (RamScope::Small, "1073741824\n67108864\n200000 100000"),
-            (RamScope::Build, "34359738368\n17179869184\n800000 100000"),
-        ] {
+        for (scope, limits) in
+            [(RamScope::Small, "1073741824\n67108864"), (RamScope::Build, "34359738368\n17179869184")]
+        {
             let job = tempfile::tempdir()?;
             let plan = tools.sandbox_plan(job.path(), Some(scope)).map_err(anyhow::Error::msg)?;
             // Detached runners restore the plan from JSON.
@@ -3650,7 +3649,7 @@ mod bash_apply {
             let written = fs::read_to_string(plan.folders[0].upper.join("result"));
             remove_overlay(job.path());
             assert!(result.success(), "{result:?}");
-            assert_eq!(result.stdout.trim(), limits);
+            assert_eq!(result.stdout.trim(), format!("{limits}\n{} 100000", scope.threads() * 100_000));
             assert_eq!(written?, "$HOME ${USER} *");
             assert!(!ws.path().join("result").exists());
         }

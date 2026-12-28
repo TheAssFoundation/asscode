@@ -112,4 +112,6 @@ asscode/
 - packaging/release-notes/v1.0.36-1.md  # 1.0.36: sandbox commands never collide
 - packaging/release-notes/v1.0.37-1.md  # 1.0.37: web search setup works again
 - packaging/release-notes/v1.0.38-1.md  # 1.0.38: no more refused Claude jobs after a weekly reset; Refresh rechecks
+- packaging/release-notes/v1.0.39-1.md  # 1.0.39: long chats are fast again, Skip to end
+- dist/long-chat/: evidence of 1.0.39-1 (review.html, test.sh for window tests on an invisible display, build.sh, install.sh, undo.sh, logs, pictures, clip); local, not in git
 - dist/root-folders/: logs and install script of 1.0.35-1; local, not in git
