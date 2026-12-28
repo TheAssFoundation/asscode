@@ -20,6 +20,7 @@ pub mod qualify;
 mod recipes;
 pub mod rule_changes;
 pub mod scan;
+pub mod scratch;
 pub mod updates;
 
 use anyhow::{Context, Result, ensure};
@@ -495,6 +496,9 @@ pub struct SandboxPlan {
     /// This chat's or job's folder in RAM, shown at /ram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ram_dir: Option<PathBuf>,
+    /// This chat's or job's folder on the owner's scratch drive, shown at /scratch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scratch_dir: Option<PathBuf>,
 }
 
 /// Where chats and jobs keep build output between calls: RAM, one folder each, never the drive.
@@ -554,7 +558,16 @@ impl SandboxPlan {
             });
         }
         let _done = Finally(Some(move || running.store(false, std::sync::atomic::Ordering::Relaxed)));
-        asscode_sandbox::run_shell(
+        // The drive: AssCode itself keeps the scratch area under its budget and says when this folder outgrows the
+        // owner's rule for builds on it.
+        let scratch = self.scratch_dir.as_deref().filter(|dir| dir.is_dir());
+        let held = scratch.map(|dir| {
+            if let Some(root) = dir.parent().and_then(Path::parent) {
+                scratch::sweep_now_and_then(root, Some(dir));
+            }
+            scratch::size(dir).0
+        });
+        let mut output = asscode_sandbox::run_shell(
             &asscode_sandbox::Overlay {
                 root: &self.root,
                 layers: &layers,
@@ -567,10 +580,19 @@ impl SandboxPlan {
                 log_dir,
                 loopback: self.loopback,
                 ram_dir: self.ram_dir.as_deref().filter(|dir| dir.is_dir()),
+                scratch_dir: scratch,
             },
             command,
             timeout,
-        )
+        )?;
+        if let (Some(dir), Some(before)) = (scratch, held) {
+            let said = scratch::note(dir, before);
+            if !said.is_empty() {
+                let line = if output.note.is_empty() { "" } else { "\n" };
+                output.note = format!("{}{line}{said}", output.note);
+            }
+        }
+        Ok(output)
     }
 }
 
@@ -1158,6 +1180,7 @@ impl AssCodeTools {
             hidden_secrets,
             loopback: false,
             ram_dir: self.ram_dir(),
+            scratch_dir: scratch::dir(settings.scratch.as_deref(), &self.state.scope),
         })
     }
 
@@ -3871,6 +3894,52 @@ mod bash_apply {
             record: None,
         };
         AssCodeTools::open(&config, &config.tools).unwrap()
+    }
+
+    /// Two chats start a RAM command at the same moment: the second waits its turn and says so, neither is refused
+    /// (until 1.0.43 the second got "another RAM build or guest owns the slot"). And what is written to /scratch is
+    /// on the drive when the sandbox is gone.
+    #[test]
+    #[ignore = "requires a systemd user manager with cgroup v2; takes about 10 s"]
+    fn two_ram_commands_at_once_both_finish_and_scratch_outlives_them() -> Result<()> {
+        let drive = tempfile::tempdir_in(std::env::var_os("ASSCODE_TEST_DRIVE").unwrap_or_else(|| "/var/tmp".into()))?;
+        let started = std::time::Instant::now();
+        let chats: Vec<_> = ["one", "two"]
+            .into_iter()
+            .map(|name| {
+                let drive = drive.path().to_path_buf();
+                let chat = std::thread::spawn(move || -> Result<asscode_sandbox::Output> {
+                    let (ws, store) = (tempfile::tempdir()?, tempfile::tempdir()?);
+                    let mut settings = asscode_store::settings::load(store.path());
+                    settings.scratch = Some(drive);
+                    asscode_store::settings::save(store.path(), &settings)?;
+                    let tools = tools_over(ws.path(), store.path());
+                    let job = tempfile::tempdir()?;
+                    let plan = tools.sandbox_plan(job.path(), Some(RamScope::Small)).map_err(anyhow::Error::msg)?;
+                    let script = format!(
+                        "sleep 4; echo {name} > /scratch/result; test -d \"$ASSCODE_SCRATCH_HOST\"; echo ran {name}"
+                    );
+                    let result = plan.run(&script, Duration::from_secs(30), None);
+                    remove_overlay(job.path());
+                    result
+                });
+                std::thread::sleep(Duration::from_millis(700));
+                chat
+            })
+            .collect();
+        let results: Vec<_> = chats.into_iter().map(|chat| chat.join().unwrap()).collect::<Result<_>>()?;
+        println!("after {:?}: {:?} | {:?}", started.elapsed(), results[0].note, results[1].note);
+        assert!(results.iter().all(asscode_sandbox::Output::success), "{results:?}");
+        assert!(results[0].note.is_empty() && results[1].note.contains("in line for the RAM slot"), "{results:?}");
+        assert!(started.elapsed() >= Duration::from_secs(8), "one after the other");
+        // Each chat has its own folder on the drive, and what it wrote is still there.
+        let mut kept = Vec::new();
+        for entry in fs::read_dir(drive.path().join("runs"))?.flatten() {
+            kept.push(fs::read_to_string(entry.path().join("result"))?);
+        }
+        kept.sort();
+        assert_eq!(kept, ["one\n", "two\n"]);
+        Ok(())
     }
 
     #[test]

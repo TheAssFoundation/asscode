@@ -1091,6 +1091,57 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             show_notice(&notice, asscode_store::settings::save(&store, &current).map(|()| "Settings saved.".into()));
         });
     }
+    // A folder on a drive for what must outlive a restart: /scratch in every sandbox.
+    settings_view.append(&label("Scratch folder on a drive", "detail-title"));
+    let scratch_note = label(
+        "Sandboxed commands get their own folder in it at /scratch, for results and for builds under 1 GiB that must \
+         outlive a restart (RAM does not). AssCode keeps its runs/ and logs/ under 50 GiB by removing the oldest first. \
+         A folder with a file named KEEP in it stays and does not count. Empty: no /scratch.",
+        "muted",
+    );
+    scratch_note.set_wrap(true);
+    settings_view.append(&scratch_note);
+    let scratch_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let scratch_entry = entry("/path/to/a/folder on a drive");
+    scratch_entry.set_widget_name("setting-scratch");
+    let save_scratch = gtk::Button::with_label("Save folder");
+    save_scratch.set_widget_name("save-scratch");
+    scratch_row.append(&scratch_entry);
+    scratch_row.append(&save_scratch);
+    settings_view.append(&scratch_row);
+    {
+        let (entry, place) = (scratch_entry.clone(), store.clone());
+        let reload = move || {
+            let current = asscode_store::settings::load(&place).scratch;
+            entry.set_text(&current.map(|path| path.display().to_string()).unwrap_or_default());
+        };
+        reload();
+        settings_view.connect_map(move |_| reload());
+    }
+    {
+        let (entry, place, notice) = (scratch_entry.clone(), store.clone(), notice.clone());
+        save_scratch.connect_clicked(move |_| {
+            let text = entry.text();
+            let text = text.trim();
+            let result = (|| -> Result<String> {
+                let mut current = asscode_store::settings::load(&place);
+                current.scratch = if text.is_empty() {
+                    None
+                } else {
+                    let path = PathBuf::from(text);
+                    anyhow::ensure!(path.is_absolute() && path.is_dir(), "{text} is not a folder (give its full path)");
+                    Some(path)
+                };
+                asscode_store::settings::save(&place, &current)?;
+                Ok(if text.is_empty() {
+                    "No scratch folder: sandboxes have no /scratch.".into()
+                } else {
+                    "Scratch folder saved; it applies from the next command.".into()
+                })
+            })();
+            show_notice(&notice, result);
+        });
+    }
     // AssCode's own instructions for every model, in ~/.config/asscode/AGENTS.md.
     let instructions_path = asscode_store::settings::global_instructions_path();
     settings_view.append(&label("Instructions for every model", "detail-title"));

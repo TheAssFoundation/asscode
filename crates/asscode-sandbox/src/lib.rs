@@ -218,6 +218,8 @@ pub struct Overlay<'a> {
     pub loopback: bool,
     /// A folder in RAM that outlives the call, at /ram (build output a later call of the same chat or job reuses).
     pub ram_dir: Option<&'a Path>,
+    /// A folder on a drive that outlives a restart, at /scratch (results and small builds; the owner's scratch folder).
+    pub scratch_dir: Option<&'a Path>,
 }
 
 /// A shell command over the workspace overlay. Same isolation as `run`: no network (its own namespace plus a
@@ -299,15 +301,17 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         filter()?
     };
     // The runner owns the slot until it reaps the job, including on timeout and cancellation.
-    let (mut command, _ram_slot) = match overlay.ram_scope {
+    // A taken slot is waited for, first come first served: ten minutes, or as long as the command itself may run
+    // (a background job with hours to go stands in line for hours). The time limit starts when it runs.
+    let (mut command, _ram_slot, waited) = match overlay.ram_scope {
         Some(scope) => {
-            let (command, slot) = scope.command()?;
-            (command, Some(slot))
+            let (command, slot, waited) = scope.command(timeout.max(Duration::from_secs(600)))?;
+            (command, Some(slot), waited)
         }
         None => {
             let mut command = Command::new("/usr/bin/bwrap");
             command.env_clear();
-            (command, None)
+            (command, None, Duration::ZERO)
         }
     };
     command.args([
@@ -372,6 +376,12 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         // Where the same folder is on the desktop: a finished package leaves RAM by a copy from there.
         command.arg("--setenv").arg("ASSCODE_RAM_HOST").arg(ram);
         command.args(["--setenv", "ASSCODE_RAM", "/ram", "--setenv", "CARGO_TARGET_DIR", "/ram/cargo-target"]);
+    }
+    if let Some(scratch) = overlay.scratch_dir {
+        ensure!(scratch.is_absolute() && scratch.is_dir(), "the scratch folder must exist");
+        command.arg("--bind").arg(scratch).arg("/scratch");
+        command.arg("--setenv").arg("ASSCODE_SCRATCH_HOST").arg(scratch);
+        command.args(["--setenv", "ASSCODE_SCRATCH", "/scratch"]);
     }
     if overlay.network && !overlay.loopback {
         command.args([
@@ -569,7 +579,18 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         stdout,
         stderr,
         output_truncated: out_truncated || err_truncated,
-        note: watch.map(|watch| watch.note()).unwrap_or_default(),
+        note: {
+            let mut note = watch.map(|watch| watch.note()).unwrap_or_default();
+            if waited >= Duration::from_secs(2) {
+                let line = if note.is_empty() { "" } else { "\n" };
+                note = format!(
+                    "[AssCode] It waited {} s in line for the RAM slot (another RAM sandbox was running); its time \
+                     limit began after that.{line}{note}",
+                    waited.as_secs()
+                );
+            }
+            note
+        },
     })
 }
 

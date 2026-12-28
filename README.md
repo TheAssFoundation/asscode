@@ -220,7 +220,8 @@ lists the older notes to pin again. Models search all notes, the archived ones
 too, with the `recall` tool. The **Failures** page lists errors that keep coming back across
 chats, counted by AssCode itself; a model that runs into a known one is told so, with what worked last time. A RAM sandbox
 that runs out of memory is ended and named instead of left waiting, and a message whose turn you stopped goes to the
-model with your next one. With *Keep SESSION.md and
+model with your next one. RAM sandboxes wait in line for their slot instead of being refused, and a scratch folder
+named in Settings gives every sandbox a `/scratch` on a drive that outlives a restart (50 GiB, oldest out first). With *Keep SESSION.md and
 FILETREE.md up to date* on, models with tools maintain those two files.
 Models can look at pictures (renders, screenshots) with `view_image`. Long
 commands (renders, bakes, builds) can run as background jobs that keep going

@@ -35,6 +35,10 @@ pub struct Settings {
     /// never show their contents. Off: such files are left out of the sandbox and of every tool entirely. The owner's
     /// own hidden list is hidden either way.
     pub soft_secrets: bool,
+    /// A folder on a drive for what must outlive a restart (results, builds under 1 GiB): every sandbox gets its own
+    /// folder in it at /scratch. AssCode keeps its `runs/` and `logs/` under 50 GiB, oldest out first; folders with
+    /// a KEEP file stay and do not count. None: no /scratch.
+    pub scratch: Option<PathBuf>,
 }
 
 /// AssCode's own instructions for every model (`~/.config/asscode/AGENTS.md`), edited on the Settings page.

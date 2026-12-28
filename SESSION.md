@@ -1,5 +1,17 @@
 # Session
 
+## 2026-12-28 · 1.0.44-1: RAM sandboxes wait in line, /scratch on a drive (AC-40, AC-41)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.44-1. 1.0.43-1 is installed (the owner installed it before 13:40).
+
+**Done:** `ram.rs` `take_slot` (tickets beside the lock, first come first served, ten minutes or the command's own limit; `small` has its own lock file); the result says how long a command waited. `asscode-mcp/src/scratch.rs`: `/scratch` = `<scratch folder>/runs/asscode-<chat>`, sweep to 50 GiB (KEEP stays, does not count), notice past 1 GiB; `settings.scratch` and its box on the Settings page; instructions text. Owner's decisions (asked 28 Dec): results plus builds under 1 GiB; say so and let first-in-first-out clean; delete the 23 GB kernel tree, KEEP stays and may grow.
+
+**On the owner's drive:** `AgentScratch/runs/frl-stock-7.4-20261228/work` removed (23 GB, noted in `retention.log`); `fifo.py` and `README.md` there now say 50 GiB with KEEP not counted. 43 GB kept, 0.38 GiB rewritable.
+
+**Checked:** Clippy, workspace tests, live on real sandboxes (`two_ram_commands_at_once_both_finish_and_scratch_outlives_them`: second waited 3 s, both finished, both files on the drive), the Settings window test with a picture (`dist/scratch-queue/`). **Not checked:** in a real chat on the installed program; a build held up by another chat's build for minutes; the sweep on the real scratch folder (nothing is over 50 GiB).
+
+**Next:** owner installs (`bash ~/Documents/asscode/dist/scratch-queue/install.sh`), names the scratch folder in Settings, then the live checks of AC-36 to AC-41; finish check (AC-11).
+
 ## 2026-12-28 · 1.0.43-1: sandbox memory limit, stopped turns, rule check at every way in (AC-36 to AC-39)
 
 **Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.43-1.

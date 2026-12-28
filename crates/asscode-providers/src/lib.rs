@@ -1199,6 +1199,17 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
             if settings.desktop { "on" } else { "off" },
             if settings.soft_secrets { "sandbox programs can use them but file tools withhold their contents" } else { "hidden in the sandbox and file tools by default" },
         ));
+        if settings.scratch.as_deref().is_some_and(Path::is_dir) {
+            given.text.push_str(
+                "\n- /scratch in sandboxed bash is this chat's own folder on the owner's scratch drive (on the desktop: \
+                 the folder $ASSCODE_SCRATCH_HOST names). It outlives a restart of AssCode and of the computer, which \
+                 /ram and /tmp do not. The owner's rule: put results there (finished packages, logs, what a later step \
+                 needs) and whole builds only when their folder stays under 1 GiB; a bigger build tree stays in /ram \
+                 and only its result is copied to /scratch. AssCode keeps the scratch area under 50 GiB by removing the \
+                 oldest folders first and tells you when yours passes 1 GiB. A file named KEEP in a folder keeps it for \
+                 good: only on the owner's word.",
+            );
+        }
         given.text.push_str(
             "\n\nUse the remember tool to save facts or decisions later sessions in this workspace should know, and \
              recall to search the notes, also those too old to be listed above, before working out again what an earlier \

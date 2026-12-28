@@ -46,6 +46,7 @@ asscode/
 │   │   ├── src/checks.rs      # Shared live and final check interpretation and display of command outcomes
 │   │   ├── src/patch.rs       # Preflight, preview, grouped write and undo for multi-file edits
 │   │   ├── src/recipes.rs     # Project-specific commands saved by request against successful audit receipts
+│   │   ├── src/scratch.rs     # /scratch: a chat's folder on the owner's scratch drive, the 50 GiB first-in-first-out sweep, the 1 GiB notice
 │   │   ├── src/updates.rs     # Owner correction delivery, scoped background discovery and completion notices
 │   │   └── src/lsp.py         # Embedded JSON-RPC client for sandboxed rust-analyzer and clangd queries
 │   ├── asscode-policy/        # Protected edits, TOML profiles and evidence gates
@@ -119,8 +120,10 @@ asscode/
 - packaging/release-notes/v1.0.42-1.md  # 1.0.42: known failures, recall across folders
 - crates/asscode-store/src/failures.rs  # the failure ledger
 - crates/asscode-app/src/failures_ui.rs  # the Failures page
+- packaging/release-notes/v1.0.44-1.md  # 1.0.44: RAM sandboxes wait in line, small has its own slot, /scratch on a drive
 - packaging/release-notes/v1.0.43-1.md  # 1.0.43: sandbox memory limit named, stopped turns not forgotten, rule check at every way in
 - dist/failures/: logs and picture of 1.0.42-1; local, not in git
+- dist/scratch-queue/: build.sh, install.sh, test.sh, logs, picture and review page of 1.0.44-1; local, not in git
 - dist/ingress/: build.sh, install.sh, logs and review page of 1.0.43-1; local, not in git
 - dist/memory-search/: logs of 1.0.41-1; local, not in git
 - dist/bundled-decisions/: window pictures, logs and test script of 1.0.40-1; local, not in git

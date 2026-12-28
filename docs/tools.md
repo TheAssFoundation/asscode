@@ -154,6 +154,19 @@ ends with a line that says so (how far it got, how long it waited for memory, wh
 what to use instead; a `small` command that does little but wait for memory for 30 seconds is stopped. `/ram` is the
 folder named by `$ASSCODE_RAM_HOST` on the desktop: a finished package leaves RAM by a desktop `cp` from there.
 
+**One at a time, in line.** `build` and `vm` share one slot on the whole computer (also the native `tools/ram` slot);
+`small` has its own. A command that finds its slot taken waits, first come first served, for ten minutes or for as long
+as the command itself may run, and its result says how long it waited. The time limit starts when it runs.
+
+### Scratch folder on a drive
+
+When the owner names a scratch folder in Settings, every sandbox has its own folder in it at `/scratch`
+(`<folder>/runs/asscode-<chat>`, also `$ASSCODE_SCRATCH_HOST`). It is written directly, not through the overlay, and
+outlives a restart, which `/ram` and `/tmp` do not. It is for results and for builds that stay under 1 GiB; a chat whose
+folder grows past that is told so in the command's result. AssCode keeps `runs/` and `logs/` of the scratch folder
+under 50 GiB by removing the oldest entries first (at most every ten minutes, each removal in `retention.log`); an entry
+with a file named `KEEP` is never removed and does not count.
+
 Example from the root of a Kernel Foundry workspace:
 
 ```json

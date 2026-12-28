@@ -447,6 +447,27 @@ fn desktop_commits_real_operator_actions() {
     assert!(settings.kvm && !settings.desktop && !settings.network && !settings.gpu);
     kvm.set_active(false);
     assert!(!asscode_store::settings::load(&store).kvm);
+    // The scratch folder: only a real folder is taken, and an empty box switches /scratch off again.
+    let scratch = widget::<gtk::Entry>(&root, "setting-scratch");
+    let save_scratch = widget::<gtk::Button>(&root, "save-scratch");
+    assert_eq!(scratch.text(), "");
+    scratch.set_text("not/a/full/path");
+    save_scratch.emit_clicked();
+    assert!(asscode_store::settings::load(&store).scratch.is_none());
+    let drive = tempfile::tempdir().unwrap();
+    scratch.set_text(drive.path().to_str().unwrap());
+    save_scratch.emit_clicked();
+    assert_eq!(asscode_store::settings::load(&store).scratch.as_deref(), Some(drive.path()));
+    if let Some(path) = std::env::var_os("ASSCODE_SCRATCH_PROOF") {
+        let child = window.child().unwrap().downcast::<gtk::Box>().unwrap();
+        let window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
+        let path = PathBuf::from(path);
+        scratch.grab_focus();
+        wait_for(|| capture_view(&window, &child, &path).is_ok());
+    }
+    scratch.set_text("");
+    save_scratch.emit_clicked();
+    assert_eq!(asscode_store::settings::load(&store), asscode_store::settings::Settings::default());
     network.set_active(true);
     assert!(asscode_store::settings::load(&store).network);
     desktop.set_active(true);
