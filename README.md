@@ -216,7 +216,8 @@ notes. Models save notes with the `remember` tool; the **Memory** page lists
 them per workspace to edit, delete or add your own. Models get the pinned notes and
 the newest others, 32 KiB together; the oldest unpinned notes make room and move to an archive.
 **Pin** keeps a rule or decision for good (up to 16 KiB of pins), and the archive on that page
-lists the older notes to pin again. With *Keep SESSION.md and
+lists the older notes to pin again. Models search all notes, the archived ones
+too, with the `recall` tool. With *Keep SESSION.md and
 FILETREE.md up to date* on, models with tools maintain those two files.
 Models can look at pictures (renders, screenshots) with `view_image`. Long
 commands (renders, bakes, builds) can run as background jobs that keep going

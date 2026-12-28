@@ -19,7 +19,7 @@ use std::{fs, path::Path};
 
 /// The tools a local model is offered: files, search, shell and memory. Left out: web pages and search (their results
 /// do not fit a small context), view_image, open_path, ask_owner and bash_job (long background work is not intern work).
-pub const TOOLS: [&str; 11] = [
+pub const TOOLS: [&str; 12] = [
     "read_file",
     "list_dir",
     "find_files",
@@ -30,6 +30,7 @@ pub const TOOLS: [&str; 11] = [
     "list_commands",
     "run_command",
     "remember",
+    "recall",
     "recipe",
 ];
 

@@ -44,7 +44,7 @@ use std::{
 };
 
 /// Every tool the server knows. Only qualified ones are offered.
-pub const TOOLS: [&str; 22] = [
+pub const TOOLS: [&str; 23] = [
     "read_file",
     "list_dir",
     "find_files",
@@ -56,6 +56,7 @@ pub const TOOLS: [&str; 22] = [
     "list_commands",
     "run_command",
     "remember",
+    "recall",
     "recipe",
     "ask_owner",
     "web_search",
@@ -637,6 +638,39 @@ pub struct RememberArgs {
         description = "true for a standing owner rule or a decision that must never be dropped to make room for newer notes (default false; pinned notes share 16 KiB)"
     )]
     pub pin: bool,
+}
+
+/// What `recall` answers.
+fn recalled(found: &asscode_store::memory::Found) -> String {
+    if found.hits.is_empty() {
+        return "No memory note has any of these words. Try other words.".into();
+    }
+    let mut text = if found.every_word {
+        format!("Memory notes that match: {}", found.total)
+    } else {
+        format!("No memory note has every word. Notes with the most of them: {}", found.total)
+    };
+    if found.hits.len() < found.total {
+        text.push_str(&format!(", the newest {} are shown", found.hits.len()));
+    }
+    text.push_str(". They may be out of date; the files are the truth.\n");
+    for hit in &found.hits {
+        let older = if hit.older { ", older note" } else { "" };
+        let body: String = hit.note.text.replace('\n', " ").chars().take(asscode_store::memory::NOTE_LIMIT).collect();
+        text.push_str(&format!("- [{}{older}] {body}\n", asscode_context::history::date(hit.note.time)));
+    }
+    text
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RecallArgs {
+    #[schemars(
+        description = "One or a few words to look for (any case, also inside longer words); notes with all of them come first"
+    )]
+    pub query: String,
+    #[serde(default)]
+    #[schemars(description = "How many notes to return at most (default 10, up to 30)")]
+    pub limit: Option<usize>,
 }
 
 fn ok(text: impl Into<String>) -> Result<CallToolResult, McpError> {
@@ -2842,6 +2876,21 @@ impl AssCodeTools {
             })
             .map_err(|error| format!("{error:#}"));
         self.finish("remember", log, result)
+    }
+
+    #[tool(
+        description = "Search every memory note saved for this workspace, also the older ones that are not in your instructions. Use it before working out something an earlier session may already have found: a cause, a command, a decision of the owner. Changes nothing. Notes may be out of date; the files are the truth."
+    )]
+    fn recall(&self, Parameters(args): Parameters<RecallArgs>) -> Result<CallToolResult, McpError> {
+        let log = json!({"query": args.query.chars().take(200).collect::<String>()});
+        // The same places the notes in the instructions come from.
+        let mut places = vec![self.workspace().to_path_buf()];
+        places.extend(self.state.profile.folders.iter().filter(|folder| *folder != self.workspace()).cloned());
+        let limit = args.limit.unwrap_or(10).clamp(1, 30);
+        let result = asscode_store::memory::search(&self.state.store, &places, &args.query, limit)
+            .map(|found| recalled(&found))
+            .map_err(|error| format!("{error:#}"));
+        self.finish("recall", log, result)
     }
 
     #[tool(

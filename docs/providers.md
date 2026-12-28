@@ -76,7 +76,7 @@ either a tool call or the answer. Tool calls go to the same `asscode _mcp` serve
 every round is one guarded request (lock, GPU check, unload afterwards).
 
 - **Tools offered:** read_file, list_dir, find_files, search_files, write_file, edit_file, bash, list_commands,
-  run_command, remember, recipe. The local loop keeps a small, bounded schema; it omits nested patch and plan inputs, background control, LSP, images and owner dialogs.
+  run_command, remember, recall, recipe. The local loop keeps a small, bounded schema; it omits nested patch and plan inputs, background control, LSP, images and owner dialogs.
 - **Context:** the guard leaves Ollama at its default 4,096 tokens (its VRAM check assumes that) and Ollama rejects a
   longer prompt, so each prompt is built to 8,000 characters: compact tool list, the owner's instructions up to 2,400
   characters (cut with a note), recent tool results up to 1,400 characters each and older ones as a line, long chats cut

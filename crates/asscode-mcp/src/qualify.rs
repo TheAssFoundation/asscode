@@ -1260,6 +1260,34 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
         );
     }
 
+    // recall: a note that made room for newer ones is found again; another workspace's never is
+    use asscode_store::memory;
+    memory::add(&fixture.store, &workspace_real, "OSPREY build needs flag -Z9", "model")?;
+    memory::add(&fixture.store, Path::new("/another/project"), "OSPREY of another project", "model")?;
+    for index in 0..40 {
+        memory::add(&fixture.store, &workspace_real, &format!("filler {index} {}", "y".repeat(900)), "model")?;
+    }
+    let listed = memory::as_instructions(&fixture.store, &workspace_real).contains("OSPREY");
+    let result = call(&client, "recall", json!({"query": "osprey FLAG"})).await?;
+    suite.check(
+        "recall",
+        "finds an archived note, only this workspace's",
+        !listed
+            && result.is_error != Some(true)
+            && text(&result).contains("older note] OSPREY build needs flag -Z9")
+            && !text(&result).contains("another project"),
+        text(&result),
+    );
+    let result = call(&client, "recall", json!({"query": "filler", "limit": 3})).await?;
+    suite.check(
+        "recall",
+        "returns no more than asked for and says so",
+        text(&result).matches("\n- [").count() == 3 && text(&result).contains("the newest 3 are shown"),
+        text(&result).chars().take(200).collect::<String>(),
+    );
+    let result = call(&client, "recall", json!({"query": "  "})).await?;
+    suite.check("recall", "refuses an empty search", result.is_error == Some(true), text(&result));
+
     // shared_context
     let result = call(&client, "shared_context", json!({"action": "list"})).await?;
     let listing = text(&result);

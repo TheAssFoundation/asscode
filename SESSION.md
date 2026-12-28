@@ -1,5 +1,17 @@
 # Session
 
+## 2026-12-28 · 1.0.41-1: models search all memory notes (AC-35)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.41-1.
+
+**Done:** `recall` tool (`memory::search` in asscode-store, tool in asscode-mcp, also offered to local models); the instructions name the number of older notes; deleting a note removes its archived copy.
+
+**Checked:** Clippy, workspace tests, `qualify --tools-only`, and live with Claude Haiku on this build: asked about an old crash, it used `recall` by itself and answered from an archived note (`dist/memory-search/live.log`). The live pizza test of 1.0.40-1 also passed: three decisions in one window. **Not checked:** `recall` with a local model.
+
+**Learned:** live tests use the `asscode` on PATH, so a new tool is not offered until `target/debug` comes first (see the top of `chat_live.rs`).
+
+**Next:** failure ledger (AC-10), finish check (AC-11), read-only helpers, hidden browser.
+
 ## 2026-12-28 · 1.0.40-1: several decisions in one window (AC-34)
 
 **Stage:** committed locally on `bundled-decisions` (on top of 1.0.39-1), not pushed; installed only if `pacman -Q asscode` says 1.0.40-1.

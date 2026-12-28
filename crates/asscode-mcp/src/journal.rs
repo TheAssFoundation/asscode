@@ -218,7 +218,7 @@ pub fn classify(tool: &str, args: &Value) -> (Class, &'static str) {
     let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
     match tool {
         "read_file" | "list_dir" | "search_files" | "find_files" | "lsp" | "view_image" | "list_commands"
-        | "shared_context" => (Class::Repeatable, "a read"),
+        | "shared_context" | "recall" => (Class::Repeatable, "a read"),
         "web_search" | "web_fetch" => (Class::Repeatable, "a request that only reads"),
         "job_status" => (Class::Repeatable, "a read; a plan is replaced as a whole"),
         "recipe" => (Class::Repeatable, "a read, or a recipe saved as a whole under its name"),

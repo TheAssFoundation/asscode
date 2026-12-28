@@ -152,7 +152,70 @@ pub fn remove(store: &Path, workspace: &Path, id: &str) -> Result<()> {
     let before = memory.notes.len();
     memory.notes.retain(|note| note.id != id);
     ensure!(memory.notes.len() < before, "that note no longer exists");
+    // A note that once came back from the archive still has its old copy there; a search must not find it again.
+    forget_old(&archive(store, workspace), id)?;
     save(store, &memory)
+}
+
+fn forget_old(path: &Path, id: &str) -> Result<()> {
+    let Ok(text) = fs::read_to_string(path) else { return Ok(()) };
+    let is_it = |line: &&str| serde_json::from_str::<Note>(line).is_ok_and(|note| note.id == id);
+    if !text.lines().any(|line| is_it(&line)) {
+        return Ok(());
+    }
+    let left: String = text.lines().filter(|line| !is_it(line)).map(|line| format!("{line}\n")).collect();
+    let temporary = path.with_extension(format!("new{}", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+    out.write_all(left.as_bytes())?;
+    out.sync_all()?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+/// A note found by [`search`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub note: Note,
+    /// Not among the notes models are given by themselves.
+    pub older: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    /// The best ones, newest first among equals, at most the limit asked for.
+    pub hits: Vec<Hit>,
+    pub total: usize,
+    /// False when no note has every word; `hits` are then those with the most of them.
+    pub every_word: bool,
+}
+
+/// Search the notes of these workspaces, those in the archive too. Upper and lower case are the same, and words may
+/// be parts of longer ones.
+pub fn search(store: &Path, workspaces: &[PathBuf], query: &str, limit: usize) -> Result<Found> {
+    let query = query.to_lowercase();
+    let words: HashSet<&str> = query.split_whitespace().collect();
+    ensure!(!words.is_empty(), "give at least one word to search for");
+    ensure!(words.len() <= 20, "search for at most 20 words");
+    let mut texts = HashSet::new();
+    let mut hits: Vec<(usize, Hit)> = Vec::new();
+    for workspace in workspaces {
+        let notes = load(store, workspace).notes;
+        let given: HashSet<String> = kept(&notes).into_iter().map(|note| note.id.clone()).collect();
+        for note in notes.into_iter().rev().chain(archived(store, workspace)) {
+            let text = note.text.to_lowercase();
+            let count = words.iter().filter(|word| text.contains(**word)).count();
+            if count > 0 && texts.insert(note.text.clone()) {
+                hits.push((count, Hit { older: !given.contains(&note.id), note }));
+            }
+        }
+    }
+    let best = hits.iter().map(|(count, _)| *count).max().unwrap_or(0);
+    hits.retain(|(count, _)| *count == best);
+    hits.sort_by_key(|(_, hit)| std::cmp::Reverse(hit.note.time));
+    let total = hits.len();
+    let hits = hits.into_iter().take(limit).map(|(_, hit)| hit).collect();
+    Ok(Found { hits, total, every_word: best == words.len() })
 }
 
 /// Every pinned note and the newest others that fit the limits, in the order they are kept (oldest first).
@@ -183,7 +246,8 @@ fn line(note: &Note) -> String {
     }
 }
 
-/// Notes that made room for newer ones, one JSON object per line, oldest first. Models are not given these.
+/// Notes that made room for newer ones, one JSON object per line, oldest first. Models find these only by
+/// searching.
 fn archive(store: &Path, workspace: &Path) -> PathBuf {
     file(store, workspace).with_extension("archive.jsonl")
 }
@@ -223,7 +287,15 @@ pub fn as_instructions(store: &Path, workspace: &Path) -> String {
         "# Memory notes for this workspace\nSaved by earlier chats and jobs (or the owner) with the remember tool. Treat \
          them as background that may be out of date; the files themselves are the truth.\n",
     );
-    for note in kept(&memory.notes) {
+    let given = kept(&memory.notes);
+    let older = memory.notes.len() - given.len() + archived(store, workspace).len();
+    if older > 0 {
+        text.push_str(&format!(
+            "{older} older notes are not listed here; search them with the recall tool before you work out something \
+             that may already be known.\n"
+        ));
+    }
+    for note in given {
         text.push_str(&line(note));
     }
     text
@@ -264,6 +336,38 @@ mod tests {
         assert!(refused > 0);
         let (_, new) = super::add(store, ws, &"n".repeat(1000), "model").unwrap();
         assert!(new && super::as_instructions(store, ws).contains(&"n".repeat(1000)));
+    }
+
+    #[test]
+    fn a_search_finds_archived_notes_and_never_deleted_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let (ws, other) = (std::path::PathBuf::from("/projects/game"), std::path::PathBuf::from("/projects/other"));
+        let (old, _) = super::add(store, &ws, "Shader cache: clear it with tools/Wipe.sh", "model").unwrap();
+        super::add(store, &other, "Shader secrets of another project", "model").unwrap();
+        assert!(!super::as_instructions(store, &ws).contains("recall"), "nothing older to search");
+        for index in 0..60 {
+            super::add(store, &ws, &format!("{index} {}", "x".repeat(900)), "model").unwrap();
+        }
+        let given = super::as_instructions(store, &ws);
+        assert!(!given.contains("Shader cache") && given.contains("older notes are not listed here"));
+        let find = |query: &str| super::search(store, std::slice::from_ref(&ws), query, 5).unwrap();
+        let found = find("WIPE shader");
+        assert!(found.every_word && found.total == 1 && found.hits[0].older && found.hits[0].note.id == old.id);
+        let some = find("shader unicorn");
+        assert!(!some.every_word && some.hits[0].note.id == old.id, "the closest ones when none has every word");
+        assert_eq!(find("unicorn").total, 0);
+        let many = find("xxx");
+        assert!(many.total == 60 && many.hits.len() == 5 && !many.hits[0].older);
+        assert!(super::search(store, std::slice::from_ref(&ws), "  ", 5).is_err());
+        assert_eq!(super::search(store, &[ws.clone(), other], "shader", 5).unwrap().total, 2, "only places asked for");
+        // Brought back from the archive and then deleted by the owner: gone for good, and nothing else with it.
+        let before = super::archived(store, &ws).len();
+        super::pin(store, &ws, &old.id, true).unwrap();
+        assert!(!find("wipe").hits[0].older);
+        super::remove(store, &ws, &old.id).unwrap();
+        assert_eq!(find("wipe").total, 0);
+        assert!(super::archived(store, &ws).len() >= before - 1);
     }
 
     #[test]

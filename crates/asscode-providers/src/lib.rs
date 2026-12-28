@@ -1179,7 +1179,9 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
             if settings.soft_secrets { "sandbox programs can use them but file tools withhold their contents" } else { "hidden in the sandbox and file tools by default" },
         ));
         given.text.push_str(
-            "\n\nUse the remember tool to save facts or decisions later sessions in this workspace should know. When a \
+            "\n\nUse the remember tool to save facts or decisions later sessions in this workspace should know, and \
+             recall to search the notes, also those too old to be listed above, before working out again what an earlier \
+             session may have found. When a \
              decision is genuinely the owner's (what something should do, look or feel like, or which of several \
              reasonable directions to take), ask with ask_owner: 2 to 4 concrete options, your recommendation first and \
              marked (Recommended). Collect the decisions you need and ask them together in one call (its questions \

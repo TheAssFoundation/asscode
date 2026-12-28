@@ -1,4 +1,6 @@
 //! Real chats through the installed CLIs (plan usage: a few tiny requests). Run with `--ignored`.
+//! The tools come from the `asscode` found on PATH: put `target/debug` first to test this build, with a private
+//! XDG_DATA_HOME, or its safety check replaces the installed program's record.
 use asscode_core::chat;
 use asscode_providers::Provider;
 use std::fs;
@@ -257,6 +259,39 @@ fn a_chat_asks_its_decisions_together() {
         let picked = each.options.last().unwrap().label.to_lowercase();
         assert!(reply.to_lowercase().contains(picked.trim()), "{picked} is missing from the reply");
     }
+}
+
+/// The answer is only in a note too old to be given to the chat, and the message does not say where to look.
+#[test]
+#[ignore = "uses the Claude plan"]
+fn a_chat_finds_an_archived_note() {
+    use asscode_store::memory;
+    let dir = store();
+    let store = dir.path();
+    let workspace = store.join("ws");
+    fs::create_dir(&workspace).unwrap();
+    let policy = store.join("policy.toml");
+    fs::write(&policy, format!("version = 1\nworkspace = {:?}\nprotected = []\n[commands]\n", workspace)).unwrap();
+    let real = workspace.canonicalize().unwrap();
+    memory::add(
+        store,
+        &real,
+        "The lighthouse level crashed because of a texture named kelp_07; it was removed.",
+        "model",
+    )
+    .unwrap();
+    for index in 0..60 {
+        memory::add(store, &real, &format!("Render {index} was fine. {}", "ok ".repeat(300)), "model").unwrap();
+    }
+    assert!(!memory::as_instructions(store, &real).contains("kelp_07"));
+    let model = std::env::var("ASSCODE_TEST_MODEL").unwrap_or_else(|_| "haiku".into());
+    let made = chat::create(store, Provider::Claude, Some(model), Some(policy)).unwrap();
+    let turn = chat::send(store, &made.id, "Why did the lighthouse level crash back then? One sentence.").unwrap();
+    assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{:?}", last(store, &made.id));
+    let reply = last(store, &made.id).text;
+    let log = store.join("chats").join(&made.id).join(format!("turns/{turn}/tools.jsonl"));
+    println!("TOOLS:\n{}\nREPLY: {reply}", fs::read_to_string(log).unwrap_or_default());
+    assert!(reply.contains("kelp_07"), "the archived note was not found: {reply}");
 }
 
 #[test]
