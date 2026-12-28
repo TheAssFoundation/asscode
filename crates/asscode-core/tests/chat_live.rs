@@ -201,6 +201,64 @@ fn a_chat_waits_for_the_owners_decision() {
     );
 }
 
+/// Nothing in the message says how to ask: the instructions alone make the model collect its decisions.
+#[test]
+#[ignore = "uses the Claude plan"]
+fn a_chat_asks_its_decisions_together() {
+    use asscode_store::questions::{self, Answer};
+    let dir = store();
+    let store = dir.path();
+    let workspace = store.join("ws");
+    fs::create_dir(&workspace).unwrap();
+    let policy = store.join("policy.toml");
+    fs::write(&policy, format!("version = 1\nworkspace = {:?}\nprotected = []\n[commands]\n", workspace)).unwrap();
+    let model = std::env::var("ASSCODE_TEST_MODEL").unwrap_or_else(|_| "haiku".into());
+    let made = chat::create(store, Provider::Claude, Some(model), Some(policy)).unwrap();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The owner takes the last option of every question, window by window.
+    let owner = {
+        let (store, done) = (store.to_path_buf(), std::sync::Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut windows = Vec::new();
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let shown = questions::next_window(&store);
+                if !shown.is_empty() {
+                    let answers: Vec<_> = shown
+                        .iter()
+                        .map(|each| {
+                            let chosen = vec![each.options.last().unwrap().label.clone()];
+                            (each.id.clone(), Answer { chosen, ..Default::default() })
+                        })
+                        .collect();
+                    questions::answer_all(&store, &answers).unwrap();
+                    windows.push(shown);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            windows
+        })
+    };
+    let turn = chat::send(store, &made.id, "Ask me three made-up decisions about a pizza, then tell me what I picked.")
+        .unwrap();
+    let ended = chat::turn_worker(store, &made.id, turn);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let windows = owner.join().unwrap();
+    let reply = last(store, &made.id).text;
+    for window in &windows {
+        println!("WINDOW with {} question(s)", window.len());
+        for each in window {
+            println!("  {} {:?}", each.question, each.options.iter().map(|o| &o.label).collect::<Vec<_>>());
+        }
+    }
+    println!("REPLY: {reply}");
+    assert_eq!(ended, 0, "{reply}");
+    assert_eq!(windows.iter().map(Vec::len).collect::<Vec<_>>(), [3], "one window with all three");
+    for each in &windows[0] {
+        let picked = each.options.last().unwrap().label.to_lowercase();
+        assert!(reply.to_lowercase().contains(picked.trim()), "{picked} is missing from the reply");
+    }
+}
+
 #[test]
 #[ignore = "uses the ChatGPT plan"]
 fn codex_makes_a_file_in_a_new_folder() {
