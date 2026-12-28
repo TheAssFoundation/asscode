@@ -77,6 +77,12 @@ fn desktop_commits_real_operator_actions() {
     // Settings this test saves (global instructions) go to a private config folder, never the owner's.
     let config_home = sandbox.path().join("config");
     unsafe { std::env::set_var("XDG_CONFIG_HOME", &config_home) };
+    // A Usage Meter of the test's own: opening the window and Refresh must both ask it for a new reading.
+    let meter = sandbox.path().join("runtime/usage-meter");
+    fs::create_dir_all(&meter).unwrap();
+    fs::write(meter.join("state.json"), "{}").unwrap();
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", sandbox.path().join("runtime")) };
+    let asked = meter.join("refresh");
     let root = sandbox.path().join("briefs");
     fs::create_dir_all(root.join(".handoffs")).unwrap();
     fs::create_dir_all(root.join("normal")).unwrap();
@@ -274,7 +280,10 @@ fn desktop_commits_real_operator_actions() {
         queue.started(&claim.key, std::process::id()).unwrap();
         let steer = widget::<gtk::Button>(&root, "steer-job");
         let reason = widget::<gtk::Entry>(&root, "reason");
+        wait_for(|| asked.is_file());
+        fs::remove_file(&asked).unwrap();
         widget::<gtk::Button>(&root, "refresh").emit_clicked();
+        wait_for(|| asked.is_file());
         wait_for(|| steer.is_visible() && gtk::prelude::WidgetExt::is_visible(&reason));
         reason.set_text("Preserve the original file");
         steer.emit_clicked();

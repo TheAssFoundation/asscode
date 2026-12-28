@@ -46,7 +46,9 @@ struct Controls {
 }
 
 fn worker(mut backend: Backend, requests: Receiver<Request>, updates: Sender<Update>) {
-    let mut previous = None;
+    let mut previous: Option<View> = None;
+    // Every opening and every Refresh asks for new plan limits, not the meter's last ones.
+    let mut recheck = Some(asscode_providers::admission::recheck());
     // Startup: the supervisor runs whenever the app is open; providers and handoffs are found automatically.
     let mut startup = Some(match backend.autostart() {
         Ok(Some(text)) => Ok(text),
@@ -79,6 +81,7 @@ fn worker(mut backend: Backend, requests: Receiver<Request>, updates: Sender<Upd
                 true
             }
             Ok(Request::Refresh) => {
+                recheck = Some(asscode_providers::admission::recheck());
                 if let Err(error) = backend.import_roots() {
                     notice = Some(Err(error));
                 }
@@ -153,6 +156,13 @@ fn worker(mut backend: Backend, requests: Receiver<Request>, updates: Sender<Upd
         // Queue and command approvals can change independently of this window; the supervisor's state is shown at
         // once on every page.
         let force = force || state_changed || (auto_changed && backend.page == 1);
+        // The answer to a recheck arrives seconds later: show it on whichever page is open.
+        let force = force
+            || (recheck.is_some()
+                && previous.as_ref().is_some_and(|view| view.meters != asscode_providers::admission::meters()));
+        if recheck.as_mut().is_some_and(|recheck| !recheck.follow()) {
+            recheck = None;
+        }
         let view = if force || backend.page == 2 || is_task_page(backend.page) {
             match backend.view() {
                 Ok(view) if force || previous.as_ref() != Some(&view) => {

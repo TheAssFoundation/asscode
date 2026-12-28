@@ -929,7 +929,9 @@ class ClaudeLimits:
             self.snapshot = (self.parse(stream, time.time()), None)
         except Exception as exc:
             # Never publish raw CLI output. Discard previous billing evidence on failure.
-            self.snapshot = ([], 'Claude Code /usage unavailable (%s)' % type(exc).__name__)
+            # InvalidLimit carries only this file's own wording, so it may say which rule refused the report.
+            why = str(exc) if isinstance(exc, InvalidLimit) else type(exc).__name__
+            self.snapshot = ([], 'Claude Code /usage unavailable (%s)' % why)
             # Ask again soon: a report taken as a window rolls over carries the old reset time.
             self.next = time.monotonic() + self.RETRY
         finally:
@@ -941,7 +943,7 @@ class ClaudeLimits:
         result = events[-1]
         if (result.get('type') != 'result' or result.get('subtype') != 'success' or result.get('is_error')
                 or result.get('total_cost_usd') != 0 or result.get('num_turns') != 0):
-            raise ValueError('expected a successful zero-turn report')
+            raise InvalidLimit('expected a successful zero-turn report')
         report, = [e['usage_report'] for e in events if e.get('type') == 'assistant' and 'usage_report' in e]
         rates = report['rate_limits']
         credits = (rates.get('extra_usage') or {}).get('is_enabled')
@@ -950,32 +952,33 @@ class ClaudeLimits:
             scope = row.get('scope') or {}
             model = (scope.get('model') or {}).get('display_name')
             if scope.get('surface') or (model and not re.fullmatch('[A-Za-z0-9-]+', model)):
-                raise ValueError('unsupported scope')
+                raise InvalidLimit('unsupported scope')
             kind = row['kind']
             if kind == 'session' and not model and row['group'] == 'session':
                 key, label = 'five_hour', '5 h'
             elif kind == ('weekly_scoped' if model else 'weekly_all') and row['group'] == 'weekly':
                 key, label = 'seven_day', 'Week'
             else:
-                raise ValueError('unknown Claude limit')
+                raise InvalidLimit('unknown Claude limit')
             used = used_percent(row, 'percent')
             reset = row['resets_at']
             if reset is not None:
                 dt = datetime.datetime.fromisoformat(reset.replace('Z', '+00:00'))
                 if not dt.tzinfo or dt.timestamp() <= now:
-                    raise ValueError('invalid reset')
+                    raise InvalidLimit('invalid reset')
                 reset = dt.timestamp()
-            elif used != 0 or row.get('is_active') is not False:
-                raise ValueError('missing reset')
+            elif used != 0:
+                # An unused window has no reset time yet, also when it is the limit marked active.
+                raise InvalidLimit('missing reset')
             slug = 'claude_' + model.lower() if model else 'claude'
             entry = entries.setdefault(slug, {'key': slug, 'name': 'Claude ' + model if model else 'Claude',
                                               'src': 'Claude Code /usage', 'updated': now, 'windows': []})
             if any(w['key'] == key for w in entry['windows']):
-                raise ValueError('duplicate limit')
+                raise InvalidLimit('duplicate limit')
             entry['windows'].append({'key': key, 'label': label, 'used': used,
                                      'remaining': 100 - used, 'resets_at': reset})
         if len(entries['claude']['windows']) != 2:
-            raise ValueError('incomplete Claude windows')
+            raise InvalidLimit('incomplete Claude windows')
         if isinstance(credits, bool):
             entries['claude']['credits_enabled'] = credits
         # Keep Fable admission closed if its separate allowance was omitted.

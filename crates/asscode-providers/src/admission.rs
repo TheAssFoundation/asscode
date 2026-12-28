@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, SystemTime},
@@ -59,6 +59,52 @@ pub fn ensure_meter() {
             return;
         }
     }
+}
+
+/// A new plan-limit reading asked of the Usage Meter (AssCode opened, or Refresh was pressed).
+pub struct Recheck {
+    asked: f64,
+    saved: bool,
+}
+
+/// How long a recheck is followed: the meter's query, and its own retry a minute after a failed one.
+const RECHECK_SECS: f64 = 90.0;
+
+/// Ask the Usage Meter to query the plan limits now instead of at its next interval. The current good Claude reading
+/// is saved first: a query that fails discards it, and it is what `fallback` needs then. Never blocks.
+pub fn recheck() -> Recheck {
+    let _ = admit_quietly(Provider::Claude);
+    if let Some(state) = meter_state() {
+        request_reading(&state);
+    }
+    Recheck { asked: unix_now(), saved: false }
+}
+
+/// The helper looks for this file beside its state, removes it and queries at once.
+fn request_reading(state: &Path) {
+    let _ = fs::write(state.with_file_name("refresh"), "");
+}
+
+fn unix_now() -> f64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64()
+}
+
+impl Recheck {
+    /// Save the new Claude reading once it is there. False when there is nothing left to wait for.
+    pub fn follow(&mut self) -> bool {
+        if !self.saved && read_state().is_some_and(|state| answered(&state, self.asked)) {
+            self.saved = true;
+            let _ = admit_quietly(Provider::Claude);
+        }
+        (0.0..RECHECK_SECS).contains(&(unix_now() - self.asked))
+    }
+}
+
+/// True when the state holds a Claude reading taken after `asked`.
+fn answered(state: &Value, asked: f64) -> bool {
+    claude_entries(state)
+        .iter()
+        .any(|entry| entry["key"] == "claude" && entry["updated"].as_f64().is_some_and(|updated| updated >= asked))
 }
 
 pub fn admit(config: &Config, provider: Provider, model: Option<&str>) -> Result<()> {
@@ -576,6 +622,21 @@ mod tests {
             "updated":now - 60.0,"windows":[{"label":"Week","remaining":0.0,"resets_at":now + 9000.0}]}));
         assert!(fallback(&fable, now, 5.0, Some("claude-fable-5-2")).is_err());
         assert!(fallback(&fable, now, 5.0, Some("opus")).is_ok());
+    }
+
+    #[test]
+    fn a_recheck_asks_the_meter_and_waits_for_a_newer_reading() {
+        let dir = env::temp_dir().join(format!("asscode-recheck-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        request_reading(&dir.join("state.json"));
+        assert!(dir.join("refresh").is_file(), "the file the Usage Meter's helper looks for");
+        fs::remove_dir_all(&dir).unwrap();
+
+        let state = |tool: Value| json!({"ai":{"limits":{"tools":[tool]}}});
+        assert!(!answered(&state(entry(99.0, 50.0)), 100.0), "the reading from before");
+        assert!(answered(&state(entry(101.0, 50.0)), 100.0));
+        assert!(!answered(&state(json!({"key":"claude","windows":[],"error":"ValueError"})), 100.0));
+        assert!(!answered(&state(json!({"key":"codex","updated":101,"windows":[]})), 100.0));
     }
 
     #[test]
