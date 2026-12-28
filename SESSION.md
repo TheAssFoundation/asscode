@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-28 · Handoff part 1: finish check (AC-42), committed dced71c, not pushed, not installed
+
+**Stage:** built and unit-tested; not installed. The owner tries it next and says "go" before handoff part 2 (helpers, AC-43) starts.
+
+**Done:** `crates/asscode-core/src/finish.rs`: when a chat with nothing queued says it is finished, the project's BACKLOG.md (found in the chat's policy folders) is read. Open rows (Pending, In Progress, Blocked, Implemented but Unverified) whose id the chat's own messages name send the model back, up to 3 times in a row; then a question to the owner. Hook in `chat.rs` `work`; the count resets when the owner writes. Tests: 4 in `finish::tests`, incl. a real chat in a real store.
+
+**Not verified:** a live chat on the installed program; Stop on a real worker; the asscode-mcp bwrap tests and asscode-providers loopback-bind tests (they fail in this sandbox: nested namespaces and bind EPERM). The owner's answer to the question is not acted on.
+
+**Next:** owner installs and tries it (AC-42 evidence in BACKLOG.md); then AC-43 (helpers) on the owner's "go".
+
 ## 2026-12-28 · 1.0.44-1: RAM sandboxes wait in line, /scratch on a drive (AC-40, AC-41)
 
 **Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.44-1. 1.0.43-1 is installed (the owner installed it before 13:40).
