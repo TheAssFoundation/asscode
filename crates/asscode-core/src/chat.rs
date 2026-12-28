@@ -7,6 +7,7 @@
 pub mod attachment;
 pub mod review;
 mod title;
+use crate::finish;
 use anyhow::{Context, Result, bail, ensure};
 use asscode_mcp::updates;
 use asscode_providers::{Job, Provider, Session, Stop, ToolAccess};
@@ -62,7 +63,7 @@ fn root(store: &Path) -> PathBuf {
     store.join("chats")
 }
 
-fn dir(store: &Path, id: &str) -> Result<PathBuf> {
+pub fn dir(store: &Path, id: &str) -> Result<PathBuf> {
     ensure!(
         !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "bad chat id"
@@ -443,6 +444,7 @@ pub fn send(store: &Path, id: &str, text: &str) -> Result<u32> {
 pub fn send_files(store: &Path, id: &str, text: &str, files: &[Attachment]) -> Result<u32> {
     let _guard = inbox_lock(&dir(store, id)?)?;
     ensure!(running(store, id).is_none(), "the model is still answering the last message");
+    finish::owner_wrote(store, id);
     prepare_turn(store, id, text, files, false)
 }
 
@@ -813,12 +815,16 @@ fn work(
             let (text, files) = attachment::load_snapshot(&file)?;
             let sending = file.with_extension("sending");
             fs::rename(file, &sending)?;
+            finish::owner_wrote(store, id);
             number = prepare_turn(store, id, &text, &files, false)?;
             inflight = Some(sending);
         } else if !updates::pending(&turn).is_empty() {
             number = prepare_turn(store, id, "Respond to the pending owner corrections below.", &[], true)?;
         } else if let Some(next) = review::next(store, id, &turn, &message.text)? {
             number = next;
+        } else if let Some(prompt) = finish::check(store, id, &current)? {
+            // The chat says it is finished, but open items it names remain in the project's BACKLOG.md.
+            number = prepare_turn(store, id, &prompt, &[], false)?;
         } else {
             return finish(0);
         }

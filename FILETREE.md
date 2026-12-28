@@ -31,7 +31,7 @@ asscode/
 │   │   └── src/ui_test.rs      # GTK interaction and window checks
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
-│   ├── asscode-core/          # Lifecycle, scheduling, worker supervision, chats (chat.rs), evidence pages (evidence.rs)
+│   ├── asscode-core/          # Lifecycle, scheduling, worker supervision, chats (chat.rs), evidence pages (evidence.rs), finish check against BACKLOG.md (finish.rs)
 │   │   ├── src/chat/attachment.rs # Validate and snapshot owner-selected text and images
 │   │   ├── src/chat/title.rs  # Renews a chat's title as its topic changes
 │   │   ├── src/chat/review.rs # Private evidence references, branch records and review dispatch

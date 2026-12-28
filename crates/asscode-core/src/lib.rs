@@ -2,6 +2,7 @@ pub mod chat;
 pub use asscode_mcp::checks;
 pub mod continuation;
 pub mod evidence;
+pub mod finish;
 pub mod github;
 pub mod isolation;
 mod job;
