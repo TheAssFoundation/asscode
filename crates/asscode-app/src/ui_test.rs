@@ -2213,10 +2213,10 @@ fn skip_to_end() {
             let since = Instant::now();
             while since.elapsed().as_millis() < ms {
                 settle(20);
-                if began.elapsed().as_millis() >= u128::from(frame.get()) * 100 {
-                    if capture_view(&win, &win.child().unwrap(), &dir.join(format!("{:04}.png", frame.get()))).is_ok() {
-                        frame.set(frame.get() + 1);
-                    }
+                if began.elapsed().as_millis() >= u128::from(frame.get()) * 100
+                    && capture_view(&win, &win.child().unwrap(), &dir.join(format!("{:04}.png", frame.get()))).is_ok()
+                {
+                    frame.set(frame.get() + 1);
                 }
             }
         };
@@ -2284,4 +2284,151 @@ fn skip_to_end() {
     skip.emit_clicked();
     wait_for(|| at_end() && !skip.is_visible());
     win.close();
+}
+
+/// Decisions asked together: one window with all of them, nothing sent while one is open, every answer handed over at
+/// once; a window that is closed comes back; one question alone looks as before.
+#[test]
+#[ignore = "isolated GTK display"]
+fn decisions_together() {
+    use asscode_store::questions::{self, Ask, Choice};
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("decisions_together") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let main = app.active_window().unwrap();
+    let ask = |question: &str, multiple: bool, options: &[(&str, &str)]| Ask {
+        question: question.into(),
+        multiple,
+        options: options
+            .iter()
+            .map(|(label, description)| Choice { label: (*label).into(), description: (*description).into() })
+            .collect(),
+    };
+    let ids = questions::ask_all(
+        &store,
+        vec![
+            ask(
+                "When a model says \"finished\" but the backlog still has open items, what should happen?",
+                false,
+                &[
+                    ("Send it back, at most 3 times (Recommended)", "It continues by itself, then asks you."),
+                    ("Only warn me", "The answer is marked and nothing continues by itself."),
+                ],
+            ),
+            ask("What may helper models do?", false, &[("Read only (Recommended)", "They report back."), ("Edit", "")]),
+            ask("Which platforms should be tested?", true, &[("Linux desktop", ""), ("Steam Deck", ""), ("VM", "")]),
+            ask(
+                "Which browser should be used?",
+                false,
+                &[("Its own (Recommended)", "None of your logins."), ("Mine", "")],
+            ),
+        ],
+        tmp.path(),
+    )
+    .unwrap();
+    let windows = || -> Vec<gtk::Window> {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .filter(|window| window.widget_name() == "question-window" && window.is_mapped())
+            .collect()
+    };
+    fn all<T: IsA<gtk::Widget>>(root: &gtk::Widget, name: &str, found: &mut Vec<T>) {
+        if root.widget_name() == name {
+            found.push(root.clone().downcast::<T>().unwrap());
+        }
+        let mut child = root.first_child();
+        while let Some(current) = child {
+            all(&current, name, found);
+            child = current.next_sibling();
+        }
+    }
+    let shoot = |window: &gtk::Window, name: &str| {
+        if let Some(dir) = std::env::var_os("ASSCODE_DECISIONS_PROOF").map(PathBuf::from) {
+            let since = Instant::now();
+            wait_for(|| since.elapsed() > Duration::from_millis(300));
+            wait_for(|| capture_view(window, &window.child().unwrap(), &dir.join(name)).is_ok());
+        }
+    };
+    wait_for(|| windows().len() == 1);
+    // Closing it answers nothing; the same window comes back.
+    windows()[0].close();
+    wait_for(|| windows().is_empty());
+    assert_eq!(questions::pending(&store).len(), 4);
+    wait_for(|| windows().len() == 1);
+    let window = windows().remove(0);
+    let root = window.clone().upcast::<gtk::Widget>();
+    let (mut options, mut texts, mut skips) = (Vec::new(), Vec::new(), Vec::new());
+    all::<gtk::CheckButton>(&root, "question-option", &mut options);
+    all::<gtk::Entry>(&root, "question-text", &mut texts);
+    all::<gtk::CheckButton>(&root, "question-skip-one", &mut skips);
+    assert_eq!((options.len(), texts.len(), skips.len()), (9, 4, 4));
+    let (send, note) = (widget::<gtk::Button>(&root, "question-answer"), widget::<gtk::Label>(&root, "question-note"));
+    let place = widget::<gtk::ScrolledWindow>(&root, "question-scroll").vadjustment();
+    // Laid out a moment after it is mapped.
+    wait_for(|| window.height() > 0 && place.page_size() > 0.);
+    eprintln!("SIZE window {} list {} of {}", window.height(), place.page_size(), place.upper());
+    assert!(window.height() <= 820, "fits a small screen: {}", window.height());
+    assert!(place.upper() > place.page_size(), "this many questions scroll");
+    shoot(&window, "all.png");
+    // The groups are independent: a choice in one question leaves the others alone.
+    options[0].set_active(true);
+    options[2].set_active(true);
+    assert!(options[0].is_active() && options[2].is_active());
+    options[4].set_active(true);
+    options[6].set_active(true);
+    send.emit_clicked();
+    assert!(note.text().starts_with("Question 4 has no answer yet"), "{}", note.text());
+    assert_eq!(questions::pending(&store).len(), 4, "nothing is sent until every question is answered or skipped");
+    wait_for(|| place.value() > 0.);
+    shoot(&window, "one-open.png");
+    skips[1].set_active(true);
+    assert!(!options[2].is_sensitive() && !texts[1].is_sensitive() && options[0].is_sensitive());
+    texts[3].set_text("Firefox, own profile");
+    send.emit_clicked();
+    wait_for(|| windows().is_empty());
+    let answers: Vec<_> = ids.iter().map(|id| questions::take_answer(&store, id).unwrap()).collect();
+    assert_eq!(answers[0].chosen, ["Send it back, at most 3 times (Recommended)"]);
+    assert!(answers[1].skipped && answers[1].chosen.is_empty());
+    assert_eq!(answers[2].chosen, ["Linux desktop", "VM"]);
+    assert_eq!(answers[3].text, "Firefox, own profile");
+
+    // Skip all, and a call the model gave up on.
+    let two = || vec![ask("A?", false, &[("1", ""), ("2", "")]), ask("B?", false, &[("1", ""), ("2", "")])];
+    let ids = questions::ask_all(&store, two(), tmp.path()).unwrap();
+    wait_for(|| windows().len() == 1);
+    widget::<gtk::Button>(windows()[0].upcast_ref(), "question-skip").emit_clicked();
+    wait_for(|| windows().is_empty());
+    assert!(ids.iter().all(|id| questions::take_answer(&store, id).unwrap().skipped));
+    let ids = questions::ask_all(&store, two(), tmp.path()).unwrap();
+    wait_for(|| windows().len() == 1);
+    for id in &ids {
+        questions::withdraw(&store, id);
+    }
+    wait_for(|| windows().is_empty());
+
+    // One question alone: no numbers, no scrolling, no per-question skip.
+    let id = questions::ask(&store, "Save as a copy?", two().remove(0).options, false, tmp.path()).unwrap();
+    wait_for(|| windows().len() == 1);
+    let window = windows().remove(0);
+    let root = window.clone().upcast::<gtk::Widget>();
+    let mut skips = Vec::new();
+    all::<gtk::CheckButton>(&root, "question-skip-one", &mut skips);
+    assert!(skips.is_empty());
+    assert_eq!(widget::<gtk::Button>(&root, "question-answer").label().unwrap(), "Answer");
+    shoot(&window, "alone.png");
+    widget::<gtk::CheckButton>(&root, "question-option").set_active(true);
+    widget::<gtk::Button>(&root, "question-answer").emit_clicked();
+    wait_for(|| windows().is_empty());
+    assert_eq!(questions::take_answer(&store, &id).unwrap().chosen, ["1"]);
+    main.close();
 }

@@ -1182,8 +1182,9 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
             "\n\nUse the remember tool to save facts or decisions later sessions in this workspace should know. When a \
              decision is genuinely the owner's (what something should do, look or feel like, or which of several \
              reasonable directions to take), ask with ask_owner: 2 to 4 concrete options, your recommendation first and \
-             marked (Recommended). Do not ask about things you can find out with the tools, and do not ask the same \
-             question twice.",
+             marked (Recommended). Collect the decisions you need and ask them together in one call (its questions \
+             list), so the owner answers them all in one go. Do not ask about things you can find out with the tools, \
+             and do not ask the same question twice.",
         );
         if let Some(changes) = recent_package_changes(Path::new("/var/log/pacman.log"), std::time::SystemTime::now()) {
             given.text.push_str(&format!(

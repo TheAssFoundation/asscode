@@ -252,7 +252,8 @@ desktop or speakers.
 When a decision is yours to make, a model asks with the `ask_owner` tool: a
 window shows the question, its options (recommendation first) and room for
 your own answer; the model waits up to ten minutes, and if you skip it
-decides itself and says what it assumed.
+decides itself and says what it assumed. Several decisions come in one window:
+answer or skip each, then send them together (the model waits up to thirty minutes).
 **Open evidence page** on any job (Review, History) or chat builds one
 self-contained HTML page (`~/.local/share/asscode/evidence/`) and opens it in
 your default browser. The report begins with an excerpt from the latest answer,

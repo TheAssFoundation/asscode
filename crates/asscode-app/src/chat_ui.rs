@@ -132,7 +132,10 @@ fn tool_title(name: &str, args: &serde_json::Value) -> String {
         "find_files" => field("glob"),
         "web_search" => field("query"),
         "web_fetch" => field("url"),
-        "ask_owner" => field("question"),
+        "ask_owner" => field("question").or_else(|| {
+            let several = args["questions"].as_array()?;
+            Some(format!("{} decisions: {}", several.len(), several.first()?["question"].as_str()?))
+        }),
         "remember" => field("note"),
         "tell_owner" => field("message"),
         "shared_context" => field("action")

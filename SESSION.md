@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-28 · 1.0.40-1: several decisions in one window (AC-34)
+
+**Stage:** committed locally on `bundled-decisions` (on top of 1.0.39-1), not pushed; installed only if `pacman -Q asscode` says 1.0.40-1.
+
+**Done:** `ask_owner` takes `questions` (2 to 6); records share a `group` (`asscode-store/src/questions.rs`), one window and one notification, answers handed over together. Release notes v1.0.40-1.
+
+**Checked:** Clippy, workspace tests, `qualify --tools-only`, window test `decisions_together` on an invisible display (`dist/bundled-decisions/`). **Not checked:** a real model choosing to bundle its questions by itself.
+
+**Next (owner's order, 28 Dec):** search of archived memory notes; failure ledger that warns chats and shows the owner (AC-10); finish check, sent back at most 3 times, then ask (AC-11); up to 3 read-only helpers; AssCode's own hidden browser with an empty profile.
+
 ## 2026-12-28 · 1.0.39-1: long chats are fast again, Skip to end (AC-31, AC-32, AC-33)
 
 **Stage:** committed locally on `recheck-on-open-and-refresh` (on top of 1.0.38-1), not pushed; installed only if `pacman -Q asscode` says 1.0.39-1.

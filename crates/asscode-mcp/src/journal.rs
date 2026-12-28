@@ -583,11 +583,14 @@ fn landing(entry: &Entry, place: &Place, dir: &Path) -> Landing {
         }
         ("edit_file" | "patch_files", _) => edit_landing(entry, place, &undo),
         ("ask_owner", _) => {
-            let asked = entry.args.get("question").and_then(Value::as_str).unwrap_or_default();
+            let asked = questions_of(&entry.args);
             let open: Vec<_> = asscode_store::questions::pending(&place.store)
                 .into_iter()
                 .filter(|question| {
-                    question.origin == dir && question.question.starts_with(asked.split("… [").next().unwrap_or(asked))
+                    question.origin == dir
+                        && asked.iter().any(|asked| {
+                            question.question.starts_with(asked.split("… [").next().unwrap_or(asked).trim())
+                        })
                 })
                 .collect();
             let mut answers = Vec::new();
@@ -595,12 +598,15 @@ fn landing(entry: &Entry, place: &Place, dir: &Path) -> Landing {
                 if let Some(answer) =
                     asscode_store::questions::withdraw(&place.store, &question.id).filter(|a| !a.skipped)
                 {
-                    answers.push(format!("{} {}", answer.chosen.join("; "), answer.text.trim()).trim().to_owned());
+                    let said = format!("{} {}", answer.chosen.join("; "), answer.text.trim()).trim().to_owned();
+                    answers.push(if asked.len() > 1 { format!("{} → {said}", question.question) } else { said });
                 }
             }
-            match answers.first() {
-                Some(answer) => Landing::new("landed", format!("the owner answered: {answer}. Do not ask again")),
-                None => Landing::new(
+            match answers.join(" | ") {
+                said if !said.is_empty() => {
+                    Landing::new("landed", format!("the owner answered: {said}. Do not ask again"))
+                }
+                _ => Landing::new(
                     "not_landed",
                     "the question was taken back unanswered: ask again if you still need the answer",
                 ),
@@ -730,13 +736,19 @@ pub fn recover(dir: &Path) -> Vec<Entry> {
     all
 }
 
+/// The questions of an `ask_owner` call: one, or the several asked together.
+fn questions_of(args: &Value) -> Vec<&str> {
+    let several = args["questions"].as_array().into_iter().flatten().filter_map(|each| each["question"].as_str());
+    args["question"].as_str().into_iter().chain(several).collect()
+}
+
 fn shown(entry: &Entry) -> String {
     let args = &entry.args;
     let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
     let what = match entry.tool.as_str() {
         "bash" => text("command").to_owned(),
         "run_command" => text("name").to_owned(),
-        "ask_owner" => text("question").to_owned(),
+        "ask_owner" => questions_of(args).join(" / "),
         "tell_owner" => text("message").to_owned(),
         "patch_files" => args
             .get("edits")
@@ -906,6 +918,32 @@ mod tests {
     }
 
     /// A commit in flight: landed when the newest commit carries the message, otherwise not.
+    #[test]
+    fn decisions_in_flight_are_taken_back_together() {
+        use asscode_store::questions::{self, Ask, Choice};
+        let root = tempfile::tempdir().unwrap();
+        let (dir, store) = (root.path().join("run"), root.path().join("store"));
+        fs::create_dir_all(&dir).unwrap();
+        let place = Place { workspace: root.path().into(), store: store.clone(), scope: "s".into() };
+        let args = json!({"questions": [{"question": "Saving?", "options": [{"label": "A"}, {"label": "B"}]},
+            {"question": "Menu?", "options": [{"label": "A"}, {"label": "B"}]}]});
+        let option = |label: &str| Choice { label: label.into(), description: String::new() };
+        let one = |question: &str| Ask {
+            question: question.into(),
+            options: vec![option("A"), option("B")],
+            multiple: false,
+        };
+        questions::ask_all(&store, vec![one("Saving?"), one("Menu?")], &dir).unwrap();
+        let other = questions::ask(&store, "Of another chat?", vec![option("A"), option("B")], false, root.path());
+        open(&dir, &place).unwrap();
+        start(&dir, "s", &dir.join("undo"), "ask_owner", &args).unwrap();
+        let cut = entries(&dir).remove(0);
+        assert_eq!(shown(&cut), "ask_owner Saving? / Menu?");
+        assert_eq!(landing(&cut, &place, &dir).state, "not_landed");
+        let left = questions::pending(&store);
+        assert_eq!(left.iter().map(|q| &q.id).collect::<Vec<_>>(), [&other.unwrap()], "only this call's questions");
+    }
+
     #[test]
     fn a_commit_in_flight_is_looked_up() {
         let root = tempfile::tempdir().unwrap();

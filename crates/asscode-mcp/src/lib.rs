@@ -529,16 +529,87 @@ pub struct OwnerOption {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AskArgs {
-    #[schemars(description = "The decision you need, as one clear question")]
+pub struct OneQuestion {
+    #[schemars(description = "The decision you need, as one clear question that can be understood on its own")]
     pub question: String,
     #[schemars(description = "2 to 6 concrete options; the owner can also type their own answer")]
     pub options: Vec<OwnerOption>,
     #[schemars(description = "Whether the owner may pick more than one option (default false)")]
     #[serde(default)]
     pub multiple: bool,
-    #[schemars(description = "How long to wait for the answer in seconds (default and maximum 600)")]
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AskArgs {
+    #[schemars(description = "For a single decision: the decision you need, as one clear question")]
+    pub question: Option<String>,
+    #[schemars(
+        description = "For a single decision: 2 to 6 concrete options; the owner can also type their own answer"
+    )]
+    #[serde(default)]
+    pub options: Vec<OwnerOption>,
+    #[schemars(description = "For a single decision: whether the owner may pick more than one option (default false)")]
+    #[serde(default)]
+    pub multiple: bool,
+    #[schemars(
+        description = "For 2 to 6 decisions: all of them, instead of question and options. The owner sees them in one window and answers them in one go"
+    )]
+    #[serde(default)]
+    pub questions: Vec<OneQuestion>,
+    #[schemars(
+        description = "How long to wait for the answer in seconds (default and maximum 600, plus 300 for each further question, at most 1800)"
+    )]
     pub timeout_secs: Option<u64>,
+}
+
+impl AskArgs {
+    /// The decisions in order, whichever way they were given.
+    fn asks(self) -> std::result::Result<Vec<asscode_store::questions::Ask>, String> {
+        let one = |question: String, options: Vec<OwnerOption>, multiple: bool| asscode_store::questions::Ask {
+            question,
+            options: options
+                .into_iter()
+                .map(|option| asscode_store::questions::Choice { label: option.label, description: option.description })
+                .collect(),
+            multiple,
+        };
+        match (self.question, self.questions.is_empty()) {
+            (Some(question), true) => Ok(vec![one(question, self.options, self.multiple)]),
+            (None, false) if self.options.is_empty() => {
+                Ok(self.questions.into_iter().map(|each| one(each.question, each.options, each.multiple)).collect())
+            }
+            (None, true) => Err("give question and options, or questions".into()),
+            _ => Err("give either question and options, or questions with their own options, not both".into()),
+        }
+    }
+}
+
+/// What the model is told about one decision.
+fn owner_said(answer: Option<asscode_store::questions::Answer>, wait: Duration) -> String {
+    match answer {
+        Some(answer) if answer.skipped => {
+            "The owner chose not to answer this. Decide yourself, and say clearly what you assumed.".to_owned()
+        }
+        Some(answer) => {
+            let mut text = String::new();
+            if !answer.chosen.is_empty() {
+                text.push_str(&format!("The owner chose: {}.", answer.chosen.join("; ")));
+            }
+            if !answer.text.trim().is_empty() {
+                text.push_str(&format!(
+                    "{}The owner wrote: {}",
+                    if text.is_empty() { "" } else { " " },
+                    answer.text.trim()
+                ));
+            }
+            text
+        }
+        None => format!(
+            "The owner did not answer within {} seconds, so the question was withdrawn. Carry on with what does not \
+             depend on it, decide yourself where you must, and say clearly what you assumed.",
+            wait.as_secs()
+        ),
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2787,58 +2858,63 @@ impl AssCodeTools {
     }
 
     #[tool(
-        description = "Ask the owner to decide something, with 2-6 concrete options (recommended one first, marked (Recommended)); the owner can also type an answer or skip. Use it for genuine decisions that are the owner's to make (what something should do, look or feel like, which of several reasonable directions to take), not for things you can find out with the other tools. Waits up to 10 minutes for the answer."
+        description = "Ask the owner to decide something, with 2-6 concrete options (recommended one first, marked (Recommended)); the owner can also type an answer or skip. Several decisions: ask them all in ONE call with questions, so the owner can answer them in one go; never one call after another. Use it for genuine decisions that are the owner's to make (what something should do, look or feel like, which of several reasonable directions to take), not for things you can find out with the other tools. Waits up to 10 minutes for the answer, longer for several questions."
     )]
     fn ask_owner(&self, Parameters(args): Parameters<AskArgs>) -> Result<CallToolResult, McpError> {
-        let log =
-            json!({"question": args.question.chars().take(200).collect::<String>(), "options": args.options.len()});
-        let wait = Duration::from_secs(args.timeout_secs.unwrap_or(600).clamp(5, 600));
+        let short = |text: &str| text.chars().take(200).collect::<String>();
+        let log = if args.questions.is_empty() {
+            json!({"question": short(args.question.as_deref().unwrap_or_default()), "options": args.options.len()})
+        } else {
+            json!({"questions": args.questions.iter().map(|each| short(&each.question)).collect::<Vec<_>>()})
+        };
+        let limit = (600 + 300 * args.questions.len().saturating_sub(1) as u64).min(1800);
+        let wait = Duration::from_secs(args.timeout_secs.unwrap_or(limit).clamp(5, limit));
         let store = &self.state.store;
         let origin = self.state.undo.parent().map(Path::to_path_buf).unwrap_or_default();
-        let options = args
-            .options
-            .into_iter()
-            .map(|option| asscode_store::questions::Choice { label: option.label, description: option.description })
-            .collect();
-        let id = match asscode_store::questions::ask(store, &args.question, options, args.multiple, &origin) {
-            Ok(id) => id,
-            Err(error) => return self.finish("ask_owner", log, Err(error.to_string())),
+        let asked = args.asks().and_then(|asks| {
+            let texts: Vec<String> = asks.iter().map(|ask| ask.question.trim().to_owned()).collect();
+            let ids = asscode_store::questions::ask_all(store, asks, &origin).map_err(|error| format!("{error:#}"))?;
+            Ok((texts, ids))
+        });
+        let (texts, ids) = match asked {
+            Ok(asked) => asked,
+            Err(error) => return self.finish("ask_owner", log, Err(error)),
         };
-        let asked = std::time::Instant::now();
-        let answer = loop {
-            if let Some(answer) = asscode_store::questions::take_answer(store, &id) {
-                break Some(answer);
+        let started = std::time::Instant::now();
+        let mut answers: Vec<Option<asscode_store::questions::Answer>> = vec![None; ids.len()];
+        loop {
+            let late = started.elapsed() >= wait;
+            for (id, answer) in ids.iter().zip(&mut answers).filter(|(_, answer)| answer.is_none()) {
+                *answer = if late {
+                    asscode_store::questions::withdraw(store, id)
+                } else {
+                    asscode_store::questions::take_answer(store, id)
+                };
             }
-            if asked.elapsed() >= wait {
-                break asscode_store::questions::withdraw(store, &id);
+            if late || answers.iter().all(Option::is_some) {
+                break;
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+        if let [_] = ids[..] {
+            return self.finish("ask_owner", log, Ok(owner_said(answers.remove(0), wait)));
+        }
+        let said: Vec<(String, String)> =
+            texts.into_iter().zip(answers).map(|(text, answer)| (text, owner_said(answer, wait))).collect();
+        let list = |question: usize, answer: usize| {
+            let cut = |text: &str, most: usize| match text.char_indices().nth(most) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text.to_owned(),
+            };
+            let lines = said.iter().enumerate().map(|(index, (asked, said))| {
+                format!("{}. {}\n   {}", index + 1, cut(asked, question), cut(said, answer))
+            });
+            lines.collect::<Vec<_>>().join("\n")
         };
-        let result = match answer {
-            Some(answer) if answer.skipped => {
-                Ok("The owner chose not to answer this. Decide yourself, and say clearly what you assumed.".to_owned())
-            }
-            Some(answer) => {
-                let mut text = String::new();
-                if !answer.chosen.is_empty() {
-                    text.push_str(&format!("The owner chose: {}.", answer.chosen.join("; ")));
-                }
-                if !answer.text.trim().is_empty() {
-                    text.push_str(&format!(
-                        "{}The owner wrote: {}",
-                        if text.is_empty() { "" } else { " " },
-                        answer.text.trim()
-                    ));
-                }
-                Ok(text)
-            }
-            None => Ok(format!(
-                "The owner did not answer within {} seconds, so the question was withdrawn. Carry on with what does not \
-                 depend on it, decide yourself where you must, and say clearly what you assumed.",
-                wait.as_secs()
-            )),
-        };
-        self.finish("ask_owner", log, result)
+        // A continued job or chat reads the owner's decisions from the record. `finish` keeps only the size of a long
+        // result and a record holds 2,000 characters, so each decision gets its share of them.
+        self.record("ask_owner", log, "ok", &list(80, 230));
+        ok(list(usize::MAX, usize::MAX))
     }
 
     #[tool(

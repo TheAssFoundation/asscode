@@ -1373,6 +1373,49 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
         text(&result).contains("chose not to answer") && text(&result).contains("what you assumed"),
         text(&result),
     );
+    // Several decisions in one call: one window, answered in one go, one of them skipped.
+    let three = json!({"questions": [
+        {"question": "How should saving work?", "options": [{"label": "Slots"}, {"label": "Autosave"}]},
+        {"question": "Which menu?", "options": [{"label": "Radial"}, {"label": "List"}]},
+        {"question": "Which platforms?", "multiple": true, "options": [{"label": "Linux"}, {"label": "Deck"}]}]});
+    let owner = {
+        let store = fixture.store.clone();
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                let shown = asscode_store::questions::next_window(&store);
+                if shown.len() == 3 {
+                    let picks = [vec!["Autosave"], vec![], vec!["Linux", "Deck"]];
+                    let answers: Vec<_> = shown
+                        .iter()
+                        .zip(picks)
+                        .map(|(question, pick)| {
+                            let answer = asscode_store::questions::Answer {
+                                skipped: pick.is_empty(),
+                                chosen: pick.into_iter().map(str::to_owned).collect(),
+                                ..Default::default()
+                            };
+                            (question.id.clone(), answer)
+                        })
+                        .collect();
+                    return asscode_store::questions::answer_all(&store, &answers).is_ok();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            false
+        })
+    };
+    let result = call(&client, "ask_owner", three).await?;
+    let together = owner.join().unwrap_or(false);
+    let said = text(&result);
+    suite.check(
+        "ask_owner",
+        "several decisions in one call come back together, each with its question",
+        together
+            && said.contains("1. How should saving work?\n   The owner chose: Autosave.")
+            && said.contains("2. Which menu?\n   The owner chose not to answer")
+            && said.contains("3. Which platforms?\n   The owner chose: Linux; Deck."),
+        said,
+    );
     let started = std::time::Instant::now();
     let result = ask(json!({"timeout_secs": 5})).await?;
     suite.check(
@@ -1390,6 +1433,12 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
             json!({"question": "Pick", "options": (0..7).map(|n| json!({"label": format!("o{n}")})).collect::<Vec<_>>()}),
         ),
         ("refuses duplicate option labels", json!({"question": "Pick", "options": [{"label": "A"}, {"label": "A"}]})),
+        (
+            "asks nothing when one of several questions is refused",
+            json!({"questions": [{"question": "Fine?", "options": [{"label": "A"}, {"label": "B"}]},
+                {"question": "Few?", "options": [{"label": "A"}]}]}),
+        ),
+        ("refuses a call without any question", json!({})),
     ] {
         let result = call(&client, "ask_owner", args).await?;
         suite.check(
