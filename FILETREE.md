@@ -111,4 +111,5 @@ asscode/
 - packaging/release-notes/v1.0.35-1.md: release notes, less friction in the sandbox
 - packaging/release-notes/v1.0.36-1.md  # 1.0.36: sandbox commands never collide
 - packaging/release-notes/v1.0.37-1.md  # 1.0.37: web search setup works again
+- packaging/release-notes/v1.0.38-1.md  # 1.0.38: no more refused Claude jobs after a weekly reset; Refresh rechecks
 - dist/root-folders/: logs and install script of 1.0.35-1; local, not in git

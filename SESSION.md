@@ -1,5 +1,13 @@
 # Session
 
+## 2026-12-28 · 1.0.38-1: Claude jobs refused after the weekly reset
+
+**Stage:** committed locally on `recheck-on-open-and-refresh`, package built; installed only if `pacman -Q asscode` says 1.0.38-1. Not pushed.
+
+**Done:** the meter accepts an unused window without a reset time; opening and Refresh ask it for a new reading (`admission::recheck`). **Checked:** Clippy, workspace tests, 45 meter tests, new app and meter together in a private headless session. **Not checked:** the original failing report was never captured (cause inferred from the timing and a synthetic report with the same error). `desktop_commits_real_operator_actions` stops at the chat box height check in the headless host, on 1.0.37 too.
+
+**Next:** merge to main after the owner accepts it; confirm at the next weekly reset (4 Jan 2027, 02:00).
+
 ## 2026-12-26 · 1.0.37-1: web search setup works again (AC-30)
 
 **Stage:** installed and pushed (main; no AUR).
