@@ -2883,9 +2883,7 @@ impl AssCodeTools {
     )]
     fn recall(&self, Parameters(args): Parameters<RecallArgs>) -> Result<CallToolResult, McpError> {
         let log = json!({"query": args.query.chars().take(200).collect::<String>()});
-        // The same places the notes in the instructions come from.
-        let mut places = vec![self.workspace().to_path_buf()];
-        places.extend(self.state.profile.folders.iter().filter(|folder| *folder != self.workspace()).cloned());
+        let places = asscode_store::memory::places(&self.state.store, self.workspace(), &self.state.profile.folders);
         let limit = args.limit.unwrap_or(10).clamp(1, 30);
         let result = asscode_store::memory::search(&self.state.store, &places, &args.query, limit)
             .map(|found| recalled(&found))

@@ -190,6 +190,25 @@ pub struct Found {
     pub every_word: bool,
 }
 
+/// The places whose notes concern a chat: its workspace, and every place that is one of its folders, lies inside one
+/// or is around one. Notes are filed under the place a chat had when it saved them, so a chat opened on a list of
+/// folders would otherwise miss what was learned while the folder around them was open. The workspace of such a chat
+/// (the folders' common parent) does not count as a folder: what lies elsewhere inside it is not the chat's.
+pub fn places(store: &Path, workspace: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = vec![workspace.to_path_buf()];
+    let files = fs::read_dir(store.join("memory")).into_iter().flatten().flatten().map(|entry| entry.path());
+    for file in files.filter(|path| path.extension().is_some_and(|end| end == "json")) {
+        let Some(place) = fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Memory>(&bytes).ok()) else {
+            continue;
+        };
+        let place = place.workspace;
+        if !found.contains(&place) && folders.iter().any(|own| own.starts_with(&place) || place.starts_with(own)) {
+            found.push(place);
+        }
+    }
+    found
+}
+
 /// Search the notes of these workspaces, those in the archive too. Upper and lower case are the same, and words may
 /// be parts of longer ones.
 pub fn search(store: &Path, workspaces: &[PathBuf], query: &str, limit: usize) -> Result<Found> {
@@ -368,6 +387,21 @@ mod tests {
         super::remove(store, &ws, &old.id).unwrap();
         assert_eq!(find("wipe").total, 0);
         assert!(super::archived(store, &ws).len() >= before - 1);
+    }
+
+    #[test]
+    fn a_chat_with_several_folders_reaches_the_notes_around_and_inside_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let path = std::path::PathBuf::from;
+        for place in ["/", "/home/me", "/home/me/docs/game", "/home/me/private", "/srv/other"] {
+            super::add(store, &path(place), &format!("note of {place}"), "model").unwrap();
+        }
+        // Folders in different places: their common parent is "/", which must not open every note there is.
+        let mut found = super::places(store, &path("/"), &[path("/home/me/docs"), path("/var/log")]);
+        found.sort();
+        assert_eq!(found, [path("/"), path("/home/me"), path("/home/me/docs/game")]);
+        assert_eq!(super::places(store, &path("/new"), &[path("/new")]), [path("/new"), path("/")]);
     }
 
     #[test]
