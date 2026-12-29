@@ -424,7 +424,7 @@ pub struct BashArgs {
     pub desktop: bool,
     #[schemars(
         with = "Option<String>",
-        description = "Optional RAM sandbox: build (three quarters of the processor threads, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (light checks only: 2 threads, 4 GiB memory including its 2 GiB /tmp; a command that needs more is ended and the result says so) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
+        description = "Optional RAM sandbox: build (every processor thread except those of two cores kept free for the owner, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (light checks only: 2 threads, 4 GiB memory including its 2 GiB /tmp; a command that needs more is ended and the result says so) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
     )]
     pub ram_scope: Option<RamScope>,
     #[schemars(
@@ -3966,11 +3966,19 @@ mod bash_apply {
                 test "$CARGO_TARGET_DIR" = /ram/cargo-target && test -w /ram
                 test "$MAKEFLAGS" = "-j$ASSCODE_JOBS" && test "$CARGO_BUILD_JOBS" = "$ASSCODE_JOBS"
                 test "$ASSCODE_JOBS" = "$JOBS"
+                test -z "$WORK" || test "$(cat /run/asscode-scope/cpuset.cpus.effective)" = "$WORK"
+                test -z "$WORK" || test "$(nproc)" -le "$(nproc --all)"
+                test -z "$WORK" || ! taskset -c 0 true 2>/dev/null
                 test ! -e /tmp/opencode/marker
                 touch /tmp/opencode/marker
                 printf '%s' '$HOME ${USER} *' > result
                 cat /run/asscode-scope/{memory.max,memory.swap.max,cpu.max}"#;
-            let script = format!("TMP_SIZE={} JOBS={}\n{checks}", scope.tmp_bytes(), scope.threads());
+            let script = format!(
+                "TMP_SIZE={} JOBS={} WORK={}\n{checks}",
+                scope.tmp_bytes(),
+                scope.threads(),
+                scope.processors()
+            );
             let result = plan.run(&script, Duration::from_secs(10), None)?;
             let written = fs::read_to_string(plan.folders[0].upper.join("result"));
             remove_overlay(job.path());

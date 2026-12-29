@@ -145,8 +145,8 @@ ceiling, not a reservation: the memory and swap limits below cover files there *
 | `ram_scope` | Memory high / max | Swap max | Processor threads | `/dev/kvm` |
 | --- | --- | --- | --- | --- |
 | `small` | 4 GiB / 4 GiB | 64 MiB | 2 | No |
-| `build` | 24 GiB / 32 GiB | 16 GiB | three quarters of the computer's (12 of 16) | No |
-| `vm` | 24 GiB / 32 GiB | 16 GiB | all | Requires the KVM setting and host device access |
+| `build` | 24 GiB / 32 GiB | 16 GiB | all but the owner's two cores (28 of 32) | No |
+| `vm` | 24 GiB / 32 GiB | 16 GiB | all but the owner's two cores (28 of 32) | Requires the KVM setting and host device access |
 
 `small` has no slowing-down zone (high equals max): between the two a command only waits for memory, so what does not
 fit is ended at once. Every RAM sandbox is watched at its limit while it runs. When the limit played a part, the result

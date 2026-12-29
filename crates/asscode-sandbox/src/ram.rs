@@ -28,7 +28,11 @@ if [[ $(<"$cg/memory.high") != "$1" || $(<"$cg/memory.max") != "$2" ||
     echo 'RAM sandbox: user cgroup did not apply the requested resource limits' >&2
     exit 1
 fi
-shift 4
+if [[ -n $5 && $(<"$cg/cpuset.cpus.effective") != "$5" ]]; then
+    echo "RAM sandbox: user cgroup did not keep the scope on processors $5 (the owner's cores stay free)" >&2
+    exit 1
+fi
+shift 5
 exec /usr/bin/nice -n 15 /usr/bin/bwrap --ro-bind "$cg" /run/asscode-scope "$@"
 "#;
 
@@ -43,16 +47,25 @@ impl RamScope {
 
     /// Processor threads the scope may use at once (CPUQuota, in whole threads).
     pub fn threads(self) -> u64 {
-        self.threads_of(std::thread::available_parallelism().map_or(8, |all| all.get() as u64))
+        let all = std::thread::available_parallelism().map_or(8, |all| all.get() as u64);
+        self.threads_of(all, work_processors().map(|work| work.len() as u64))
     }
 
-    /// Of a computer with `all` threads: a guest may use every one, a build leaves a quarter for everything else (and
-    /// keeps its memory use down). Both run at the lowest priority, so the desktop always comes first.
-    fn threads_of(self, all: u64) -> u64 {
-        match self {
-            Self::Small => all.min(2),
-            Self::Build => (all * 3 / 4).max(1),
-            Self::Vm => all,
+    /// The processors the scope is kept on, as a list ("2-15,18-31"); empty when no cores are set aside here.
+    pub fn processors(self) -> String {
+        work_processors().map(|work| list_of(&work)).unwrap_or_default()
+    }
+
+    /// Of a computer with `all` threads, of which `work` are not on the owner's cores (see `work_of`): a build and a
+    /// guest may use every work thread (owner, 29 Dec 2026, on a 16-core processor: "save me 2 rest is for work").
+    /// A computer too small to set cores aside keeps the older rule: a guest every thread, a build three quarters.
+    /// All run at the lowest priority, so the desktop always comes first.
+    fn threads_of(self, all: u64, work: Option<u64>) -> u64 {
+        match (self, work) {
+            (Self::Small, _) => all.min(2),
+            (_, Some(work)) => work.max(1),
+            (Self::Build, None) => (all * 3 / 4).max(1),
+            (Self::Vm, None) => all,
         }
     }
 
@@ -95,6 +108,9 @@ impl RamScope {
             .with_context(|| format!("no RAM slot for ram_scope \"{}\"", self.name()))?;
         let (high, max, swap) = self.memory_mib();
         let cpu = self.threads() * 100;
+        // Every scope, the small one too, stays off the owner's cores: the kernel keeps it there (cpuset), a count
+        // alone would not.
+        let work = self.processors();
         let mut command = Command::new("/usr/bin/systemd-run");
         command
             .env_clear()
@@ -113,12 +129,85 @@ impl RamScope {
                 "IOWeight=10",
             ])
             .args(["-p", &format!("MemoryHigh={high}M"), "-p", &format!("MemoryMax={max}M")])
-            .args(["-p", &format!("MemorySwapMax={swap}M"), "-p", &format!("CPUQuota={cpu}%")])
+            .args(["-p", &format!("MemorySwapMax={swap}M"), "-p", &format!("CPUQuota={cpu}%")]);
+        if !work.is_empty() {
+            command.args(["-p", &format!("AllowedCPUs={work}")]);
+        }
+        command
             .args(["/usr/bin/bash", "--noprofile", "--norc", "-euc", ENTER, "asscode-ram"])
             .args([high, max, swap].map(|mib| (mib << 20).to_string()))
-            .arg((cpu * 1000).to_string());
+            .arg((cpu * 1000).to_string())
+            .arg(work);
         Ok((command, slot, waited))
     }
+}
+
+/// How many whole cores stay the owner's on a computer big enough to give some away.
+const OWNER_CORES: usize = 2;
+/// Below this many cores nothing is set aside: the scopes' low priority has to do.
+const SMALLEST_SHARED: usize = 8;
+
+/// The processors RAM scopes may run on: all but the owner's cores. `None`: nothing is set aside here (a small
+/// computer, or the kernel does not tell which threads share a core).
+pub fn work_processors() -> Option<Vec<u32>> {
+    let cpu = Path::new("/sys/devices/system/cpu");
+    let online = parse_list(fs::read_to_string(cpu.join("online")).ok()?.trim())?;
+    let cores = online
+        .iter()
+        .map(|n| {
+            let siblings = fs::read_to_string(cpu.join(format!("cpu{n}/topology/thread_siblings_list"))).ok()?;
+            parse_list(siblings.trim())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    work_of(&cores)
+}
+
+/// `siblings`: for every processor the threads of its core (itself included). The owner's cores are the ones with the
+/// lowest numbers, with all their threads: the desktop's own programs start there, and the numbering never changes
+/// between boots.
+fn work_of(siblings: &[Vec<u32>]) -> Option<Vec<u32>> {
+    let mut cores: Vec<Vec<u32>> = siblings.to_vec();
+    cores.iter_mut().for_each(|core| core.sort_unstable());
+    cores.sort();
+    cores.dedup();
+    if cores.len() < SMALLEST_SHARED {
+        return None;
+    }
+    let mut work: Vec<u32> = cores[OWNER_CORES..].concat();
+    work.sort_unstable();
+    work.dedup();
+    // A thread listed under two cores would be the owner's and a worker's at once: then nothing is known.
+    let owners = cores[..OWNER_CORES].concat();
+    (!work.iter().any(|n| owners.contains(n))).then_some(work)
+}
+
+/// "0-3,8" as numbers. `None` for anything else.
+fn parse_list(text: &str) -> Option<Vec<u32>> {
+    let mut all = Vec::new();
+    for part in text.split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        let (first, last) = (first.parse::<u32>().ok()?, last.parse::<u32>().ok()?);
+        if first > last || last > 8192 {
+            return None;
+        }
+        all.extend(first..=last);
+    }
+    Some(all)
+}
+
+/// Sorted numbers the way the kernel writes them in `cpuset.cpus.effective`: "2-15,18-31".
+fn list_of(sorted: &[u32]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < sorted.len() {
+        let mut end = at;
+        while end + 1 < sorted.len() && sorted[end + 1] == sorted[end] + 1 {
+            end += 1;
+        }
+        parts.push(if end == at { sorted[at].to_string() } else { format!("{}-{}", sorted[at], sorted[end]) });
+        at = end + 1;
+    }
+    parts.join(",")
 }
 
 /// Stand in line for a slot: first come, first served. Each waiter puts a ticket (time and process) into a folder
@@ -235,6 +324,37 @@ fn a_private_tmp_fits_in_its_scopes_memory() {
 
 #[test]
 fn guests_get_every_thread_and_builds_leave_some() {
-    let of = |all| [RamScope::Small, RamScope::Build, RamScope::Vm].map(|scope| scope.threads_of(all));
-    assert_eq!((of(16), of(4), of(1)), ([2, 12, 16], [2, 3, 4], [1, 1, 1]));
+    let of = |all, work| [RamScope::Small, RamScope::Build, RamScope::Vm].map(|scope| scope.threads_of(all, work));
+    // A small computer sets no cores aside.
+    assert_eq!((of(16, None), of(4, None), of(1, None)), ([2, 12, 16], [2, 3, 4], [1, 1, 1]));
+    // 16 cores with two threads each: builds and guests get the 28 threads that are not the owner's.
+    assert_eq!(of(32, Some(28)), [2, 28, 28]);
+}
+
+#[test]
+fn two_whole_cores_stay_the_owners() {
+    // The owner's processor: 16 cores, thread N and N+16 share a core.
+    let paired = |cores: u32| (0..cores * 2).map(|n| vec![n % cores, n % cores + cores]).collect::<Vec<_>>();
+    let work = work_of(&paired(16)).unwrap();
+    assert_eq!((work.len(), list_of(&work)), (28, "2-15,18-31".into()));
+    assert!([0, 1, 16, 17].iter().all(|n| !work.contains(n)), "both threads of cores 0 and 1 are free");
+    // 8 cores (the processor before it): 12 of 16, as the three-quarters rule gave. Smaller: nothing set aside.
+    assert_eq!(work_of(&paired(8)).map(|work| list_of(&work)), Some("2-7,10-15".into()));
+    assert_eq!((work_of(&paired(6)), work_of(&paired(1)), work_of(&[])), (None, None, None));
+    // Threads numbered side by side, no second threads, and cores of unequal size.
+    let beside = (0..16).map(|n| vec![n / 2 * 2, n / 2 * 2 + 1]).collect::<Vec<_>>();
+    assert_eq!(work_of(&beside).map(|work| list_of(&work)), Some("4-15".into()));
+    let single = (0..8).map(|n| vec![n]).collect::<Vec<_>>();
+    assert_eq!(work_of(&single).map(|work| list_of(&work)), Some("2-7".into()));
+    let mixed = (0..4).map(|n| vec![n / 2 * 2, n / 2 * 2 + 1]).chain((4..12).map(|n| vec![n])).collect::<Vec<_>>();
+    assert_eq!(work_of(&mixed).map(|work| list_of(&work)), Some("4-11".into()));
+    // Lists as the kernel writes them, and nonsense refused.
+    assert_eq!(parse_list("0-3,8,10-11"), Some(vec![0, 1, 2, 3, 8, 10, 11]));
+    assert_eq!((parse_list(""), parse_list("3-1"), parse_list("a"), parse_list("0-99999")), (None, None, None, None));
+    assert_eq!(list_of(&[0, 2, 3, 4, 9]), "0,2-4,9");
+    // This computer: what is set aside is never a work processor, and the list reads back.
+    if let Some(work) = work_processors() {
+        assert_eq!(parse_list(&list_of(&work)), Some(work.clone()));
+        assert!(!work.contains(&0));
+    }
 }

@@ -1179,8 +1179,8 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
              once and the job keeps running between turns; use bash_job action list to rediscover it. Collect the \
              result with bash_job and its id (wait_secs to wait; action stop requests cancellation, then check status).\n\
              - Sandboxed bash {} the GPU{} and {} the network{}.\n\
-             - For builds and tools/ram use sandboxed bash with ram_scope: \"build\" (most processor threads, see $ASSCODE_JOBS; 24 GiB private /tmp, 32 GiB \
-             memory cap; Cargo builds there land in RAM, not on the drive), \"small\" for light checks only (2 threads, 4 GiB; no renders, encodes or builds: what does not fit is ended), or \"vm\" only for KVM guest boots (every thread) \
+             - For builds and tools/ram use sandboxed bash with ram_scope: \"build\" (every processor thread but those of the owner's two cores, see $ASSCODE_JOBS; 24 GiB private /tmp, 32 GiB \
+             memory cap; Cargo builds there land in RAM, not on the drive), \"small\" for light checks only (2 threads, 4 GiB; no renders, encodes or builds: what does not fit is ended), or \"vm\" only for KVM guest boots (the same threads) \
              (KVM setting: {}). Read the project's recipes first. Do not combine ram_scope and desktop.\n\
              - For host-only work use bash with desktop: true (currently {}; controlled in Settings). \
              Do not ask to enable desktop commands or KVM. When off, use the sandbox for supported work. \

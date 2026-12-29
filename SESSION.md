@@ -1,5 +1,17 @@
 # Session
 
+## 2026-12-29 · 1.0.48-1: two cores stay the owner's, build and vm scopes use the other threads (AC-51); built, not installed
+
+**Stage:** committed on `bundled-decisions`. The owner's computer is now a Ryzen 9 9950X3D (16 cores, 32 threads; thread N and N+16 share a core). Owner: "save me 2 rest is for work that leaves you guys 14 cores with threads too so only 28 threads".
+
+**Done:** `crates/asscode-sandbox/src/ram.rs`: `work_processors()` reads the cores from `/sys/devices/system/cpu` and leaves out the two lowest-numbered cores with all their threads (only on a computer with 8 cores or more); every RAM scope gets `AllowedCPUs=` with that list and the entry script refuses to start when `cpuset.cpus.effective` differs; `threads_of`: build and vm = the work threads (28 of 32 here; before 24 and 32), small stays 2. Texts: tool description (`asscode-mcp`), provider instructions, `docs/tools.md`, `README.md`, `scripts/ram-cargo.sh` (same rule, `CPUS=`). Release notes `packaging/release-notes/v1.0.48-1.md`.
+
+**Checked:** unit tests `two_whole_cores_stay_the_owners`, `guests_get_every_thread_and_builds_leave_some` (sandbox crate 16 of 16 with the ignored one, on the desktop through `scripts/ram-cargo.sh`); the real-scope test `ram_profiles_enforce_limits_inside_the_overlay` on the desktop: passes, and now also checks the processors of the scope and that a program cannot move itself to processor 0; `ram-cargo.sh` itself: `nproc` 28, processors 2-15,18-31. Clippy and fmt clean. Workspace tests in the RAM sandbox: all pass but the four that cannot run there (two start a sandbox inside the sandbox, two listen on loopback), as before.
+
+**Not verified:** a live RAM sandbox of the installed 1.0.48-1 (`$ASSCODE_JOBS` = 28, `nproc` = 28 inside `ram_scope: build`); a guest boot with 28 threads. The memory limits (24 / 32 GiB) were not changed: 28 compile jobs share them.
+
+**Next:** the owner runs `bash ~/Documents/asscode/dist/cpu-cores/install.sh` and reopens AssCode; then the live check above. 1.0.48-1 contains 1.0.47-1 (note limit).
+
 ## 2026-12-29 · 1.0.47-1: a note may have 1,800 characters and a refusal says the length (AC-49); built, not installed
 
 **Stage:** committed on `bundled-decisions`, not pushed. 1.0.46-1 was installed by the owner on 29 Dec (AC-47 seen live the same day: after the computer's restart of 09:44 the kernel-foundry chat was told of its two cut-off jobs with the first tool result). **Next:** the owner runs `bash ~/Documents/asscode/dist/note-limit/install.sh`.
@@ -16,7 +28,7 @@
 
 ## 2026-12-28 · Handoff part 1: finish check (AC-42), committed dced71c, not pushed, not installed
 
-**Stage:** built and unit-tested; not installed. The owner tries it next and says "go" before handoff part 2 (helpers, AC-43) starts.
+**Stage:** installed as 1.0.45-1 (release bump 3bcc580, package in `dist/`, sha256 84d56481…b520); desktop tool check passed (`dist/finish-check/qualify-installed.log`). Not yet seen working in a real chat. The owner tries it next and says "go" before handoff part 2 (helpers, AC-43) starts.
 
 **Done:** `crates/asscode-core/src/finish.rs`: when a chat with nothing queued says it is finished, the project's BACKLOG.md (found in the chat's policy folders) is read. Open rows (Pending, In Progress, Blocked, Implemented but Unverified) whose id the chat's own messages name send the model back, up to 3 times in a row; then a question to the owner. Hook in `chat.rs` `work`; the count resets when the owner writes. Tests: 4 in `finish::tests`, incl. a real chat in a real store.
 

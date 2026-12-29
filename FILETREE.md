@@ -124,9 +124,11 @@ asscode/
 - packaging/release-notes/v1.0.45-1.md  # 1.0.45: a finished chat is checked against BACKLOG.md
 - packaging/release-notes/v1.0.46-1.md  # 1.0.46: the status words in a moving bar; cut-off background jobs are told
 - packaging/release-notes/v1.0.47-1.md  # 1.0.47: a note may have 1,800 characters; a refusal says the length
+- packaging/release-notes/v1.0.48-1.md  # 1.0.48: RAM sandboxes leave two cores to the owner; build and vm use every other thread
 - packaging/release-notes/v1.0.43-1.md  # 1.0.43: sandbox memory limit named, stopped turns not forgotten, rule check at every way in
 - dist/failures/: logs and picture of 1.0.42-1; local, not in git
 - dist/note-limit/: build.sh, install.sh, test log of 1.0.47-1; local, not in git
+- dist/cpu-cores/: build.sh, install.sh, test logs of 1.0.48-1 (AC-51); local, not in git
 - dist/status-bar/: test.sh (window tests on an invisible display; ALSO= runs one more command in the same build), build.sh, install.sh, logs, pictures, clip and review page of 1.0.46-1; local, not in git
 - dist/scratch-queue/: build.sh, install.sh, test.sh, logs, picture and review page of 1.0.44-1; local, not in git
 - dist/ingress/: build.sh, install.sh, logs and review page of 1.0.43-1; local, not in git
