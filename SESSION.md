@@ -1,5 +1,9 @@
 # Session
 
+## 2026-12-29 · 1.0.47-1: a note may have 1,800 characters and a refusal says the length (AC-49); built, not installed
+
+**Stage:** committed on `bundled-decisions`, not pushed. 1.0.46-1 was installed by the owner on 29 Dec (AC-47 seen live the same day: after the computer's restart of 09:44 the kernel-foundry chat was told of its two cut-off jobs with the first tool result). **Next:** the owner runs `bash ~/Documents/asscode/dist/note-limit/install.sh`.
+
 ## 2026-12-29 · 1.0.46-1: the status words in a moving bar (AC-46), cut-off background jobs are told (AC-47); built, not installed
 
 **Stage:** committed on `bundled-decisions`, package built in the RAM sandbox (`dist/asscode-1.0.46-1-x86_64.pkg.tar.zst`), not installed, not pushed. Done from the kernel-foundry chat on the owner's word there; the handoff rows AC-43 to AC-45 of the other chat are untouched.

@@ -1247,9 +1247,10 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
             && asscode_store::memory::load(&fixture.store, &workspace_real).notes.iter().any(|note| note.pinned),
         text(&result),
     );
-    for (name, note) in
-        [("refuses an empty note", "   ".to_string()), ("refuses a note over 1000 characters", "x".repeat(1001))]
-    {
+    for (name, note) in [
+        ("refuses an empty note", "   ".to_string()),
+        ("refuses a note over 1800 characters", "x".repeat(asscode_store::memory::NOTE_LIMIT + 1)),
+    ] {
         let result = call(&client, "remember", json!({"note": note})).await?;
         suite.check(
             "remember",

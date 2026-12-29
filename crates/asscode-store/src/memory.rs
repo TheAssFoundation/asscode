@@ -12,7 +12,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const NOTE_LIMIT: usize = 1000;
+/// The longest note a model may save. The longest one ever asked for until 29 December 2026 had 1,183 characters (16
+/// of 278 `remember` calls in the tool logs were refused at the old limit of 1,000); the owner's rule: that and half
+/// as much again, rounded up to the next hundred.
+pub const NOTE_LIMIT: usize = 1800;
 pub const NOTES_PER_WORKSPACE: usize = 200;
 /// What a workspace's notes may add to a model's instructions, in bytes. The oldest make room for new ones.
 pub const NOTES_SIZE: usize = 32 * 1024;
@@ -66,9 +69,11 @@ fn save(store: &Path, memory: &Memory) -> Result<()> {
 fn clean(text: &str) -> Result<String> {
     let text = text.trim();
     ensure!(!text.is_empty(), "the note is empty");
+    let length = text.chars().count();
     ensure!(
-        text.chars().count() <= NOTE_LIMIT,
-        "a note can be at most {NOTE_LIMIT} characters; keep it to one fact or decision"
+        length <= NOTE_LIMIT,
+        "this note has {length} characters and a note can be at most {NOTE_LIMIT}; keep it to one fact or decision, or \
+         save two notes"
     );
     ensure!(!text.contains('\0'), "the note contains a NUL byte");
     Ok(text.to_owned())
@@ -405,6 +410,18 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_note_ever_asked_for_fits_with_half_as_much_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = std::path::Path::new("/projects/game");
+        let (note, new) = super::add(dir.path(), ws, &"x".repeat(super::NOTE_LIMIT), "model").unwrap();
+        assert!(new && note.text.len() == super::NOTE_LIMIT);
+        assert!(
+            super::as_instructions(dir.path(), ws).contains(&"x".repeat(super::NOTE_LIMIT)),
+            "given whole, not cut"
+        );
+    }
+
+    #[test]
     fn notes_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path();
@@ -413,7 +430,8 @@ mod tests {
         assert!(new && note.text == "Tests run with cargo test --workspace");
         assert!(!super::add(store, ws, "Tests run with cargo test --workspace", "model").unwrap().1, "no duplicates");
         assert!(super::add(store, ws, "", "model").is_err());
-        assert!(super::add(store, ws, &"x".repeat(1001), "model").is_err());
+        let refusal = super::add(store, ws, &"x".repeat(super::NOTE_LIMIT + 1), "model").unwrap_err().to_string();
+        assert!(refusal.contains("this note has 1801 characters") && refusal.contains("at most 1800"), "{refusal}");
         assert!(super::load(store, std::path::Path::new("/projects/other")).notes.is_empty(), "per workspace");
         super::update(store, ws, &note.id, "Tests: cargo test").unwrap();
         assert!(super::as_instructions(store, ws).contains("- Tests: cargo test"));

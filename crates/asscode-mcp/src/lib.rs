@@ -722,7 +722,7 @@ pub struct WebFetchArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RememberArgs {
     #[schemars(
-        description = "One fact or decision worth keeping for later sessions in this workspace (at most 1000 characters)"
+        description = "One fact or decision worth keeping for later sessions in this workspace (at most 1800 characters)"
     )]
     pub note: String,
     #[serde(default)]
