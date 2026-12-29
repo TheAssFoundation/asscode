@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-29 · 1.0.46-1: the status words in a moving bar (AC-46), cut-off background jobs are told (AC-47); built, not installed
+
+**Stage:** committed on `bundled-decisions`, package built in the RAM sandbox (`dist/asscode-1.0.46-1-x86_64.pkg.tar.zst`), not installed, not pushed. Done from the kernel-foundry chat on the owner's word there; the handoff rows AC-43 to AC-45 of the other chat are untouched.
+
+**Done:** `chat_ui.rs`: the hint beside Send lies in an overlay under a drawn bar that moves while the chat on show is working. `updates.rs`: a background job without result and without runner is told once to its chat. Release notes `packaging/release-notes/v1.0.46-1.md`.
+
+**Checked:** window tests `status_bar`, `long_chat_stays_cheap`, `skip_to_end` on an invisible display (`dist/status-bar/test.sh`), Clippy, fmt, workspace tests with `--no-fail-fast`: all pass except AC-48 (a test that needs `target/debug` in the source tree). **Not checked:** the real window on the owner's screen; AC-47 in a real chat after a restart.
+
+**Next:** the owner runs `bash ~/Documents/asscode/dist/status-bar/install.sh`, reopens AssCode, looks at the bar. Evidence: `dist/status-bar/review.html`.
+
 ## 2026-12-28 · Handoff part 1: finish check (AC-42), committed dced71c, not pushed, not installed
 
 **Stage:** built and unit-tested; not installed. The owner tries it next and says "go" before handoff part 2 (helpers, AC-43) starts.

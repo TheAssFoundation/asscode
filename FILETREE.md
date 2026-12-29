@@ -122,8 +122,10 @@ asscode/
 - crates/asscode-app/src/failures_ui.rs  # the Failures page
 - packaging/release-notes/v1.0.44-1.md  # 1.0.44: RAM sandboxes wait in line, small has its own slot, /scratch on a drive
 - packaging/release-notes/v1.0.45-1.md  # 1.0.45: a finished chat is checked against BACKLOG.md
+- packaging/release-notes/v1.0.46-1.md  # 1.0.46: the status words in a moving bar; cut-off background jobs are told
 - packaging/release-notes/v1.0.43-1.md  # 1.0.43: sandbox memory limit named, stopped turns not forgotten, rule check at every way in
 - dist/failures/: logs and picture of 1.0.42-1; local, not in git
+- dist/status-bar/: test.sh (window tests on an invisible display; ALSO= runs one more command in the same build), build.sh, install.sh, logs, pictures, clip and review page of 1.0.46-1; local, not in git
 - dist/scratch-queue/: build.sh, install.sh, test.sh, logs, picture and review page of 1.0.44-1; local, not in git
 - dist/ingress/: build.sh, install.sh, logs and review page of 1.0.43-1; local, not in git
 - dist/memory-search/: logs of 1.0.41-1; local, not in git

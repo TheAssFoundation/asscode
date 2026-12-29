@@ -89,7 +89,8 @@ pub fn repair_theme(display: &gdk::Display) {
          levelbar trough { min-height: 6px; padding: 0; border: none; border-radius: 3px; background: alpha(currentColor, .15); }
          levelbar trough > block { min-height: 6px; min-width: 1px; border: none; border-radius: 3px; background: #2f9e6e; }
          levelbar trough > block.low { background: #d9603b; }
-         levelbar trough > block.empty { background: transparent; }",
+         levelbar trough > block.empty { background: transparent; }
+         #chat-hint { padding: 4px 12px; }",
     );
     gtk::style_context_add_provider_for_display(display, &parts, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
 }

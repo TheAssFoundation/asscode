@@ -722,7 +722,69 @@ pub fn build(
     undo.add_css_class("destructive-action");
     let hint = label("Ctrl+Enter sends.", "muted");
     hint.set_widget_name("chat-hint");
+    // The status words stand inside a bar that moves while this chat is working (owner, 29 December 2026: "i want the
+    // bar around the status text"). The words are the child and the bar lies over them, see-through, so it is exactly
+    // as large as the words, also when they wrap or the text size changes. Idle, the bar is not drawn.
+    // Drawn here: GTK's own progress bar keeps its thin strip however tall it is made, and would sit above the words.
+    let working = gtk::DrawingArea::new();
+    working.set_widget_name("chat-working");
+    working.set_opacity(0.0);
+    working.set_can_target(false);
+    let phase = Rc::new(Cell::new(0.0_f64));
+    {
+        let phase = Rc::clone(&phase);
+        working.set_draw_func(move |area, cr, width, height| {
+            let (width, height) = (f64::from(width), f64::from(height));
+            let outline = |x: f64, w: f64| {
+                let (y, h) = (0.5, height - 1.0);
+                let r = 8.0_f64.min(h / 2.0).min(w / 2.0);
+                cr.new_sub_path();
+                cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+                cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+                cr.arc(x + r, y + h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+                cr.arc(x + r, y + r, r, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+                cr.close_path();
+            };
+            let ink = area.color();
+            let (red, green, blue) = (f64::from(ink.red()), f64::from(ink.green()), f64::from(ink.blue()));
+            outline(0.5, width - 1.0);
+            cr.set_source_rgba(red, green, blue, 0.06);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(red, green, blue, 0.3);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            // The moving part goes there and back inside the frame.
+            outline(0.5, width - 1.0);
+            cr.clip();
+            let part = (width * 0.22).max(28.0).min(width);
+            let at = phase.get() % 2.0;
+            let at = if at > 1.0 { 2.0 - at } else { at };
+            outline(0.5 + (width - 1.0 - part) * at, part);
+            cr.set_source_rgba(0.184, 0.62, 0.431, 0.45);
+            let _ = cr.fill();
+        });
+    }
+    let status = gtk::Overlay::new();
+    status.set_widget_name("chat-status");
+    status.set_hexpand(true);
+    status.set_valign(gtk::Align::Center);
     hint.set_hexpand(true);
+    working.set_halign(gtk::Align::Fill);
+    working.set_valign(gtk::Align::Fill);
+    status.set_child(Some(&hint));
+    status.add_overlay(&working);
+    {
+        // Twenty steps a second and only while it shows: an idle window draws nothing for it.
+        let bar = working.downgrade();
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            let Some(bar) = bar.upgrade() else { return glib::ControlFlow::Break };
+            if bar.opacity() > 0.0 && bar.is_mapped() {
+                phase.set((phase.get() + 0.025) % 2.0);
+                bar.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
     for widget in [
         send.upcast_ref::<gtk::Widget>(),
         stop.upcast_ref(),
@@ -732,7 +794,7 @@ pub fn build(
         review.upcast_ref(),
         videos.upcast_ref(),
         undo.upcast_ref(),
-        hint.upcast_ref(),
+        status.upcast_ref(),
     ] {
         actions.append(widget);
     }
@@ -1548,6 +1610,10 @@ pub fn build(
                 Err(e) => format!(" Could not read queue: {e}"),
             };
             hint.set_text(format!("Ctrl+Enter sends. {status}{queue}").trim_end());
+            let moving = if busy { 1.0 } else { 0.0 };
+            if working.opacity() != moving {
+                working.set_opacity(moving);
+            }
             undo.set_label(&format!("Undo file changes ({undoable})"));
             changes.set_visible(undoable > 0 || changes.is_active());
             let showing_changes = state.borrow().showing_changes;

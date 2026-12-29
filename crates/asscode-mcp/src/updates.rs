@@ -150,10 +150,20 @@ impl AssCodeTools {
                     continue;
                 }
                 format!("finished: {outcome}, {}", if collected { "collected" } else { "collect with bash_job" })
-            } else if notify {
-                continue;
             } else if background::runner(&root).is_some() {
+                if notify {
+                    continue;
+                }
                 "running".into()
+            } else if notify {
+                // Its process is gone and it left no result: a restart of the computer or of AssCode ended it. Told once,
+                // like a finished job: until 1.0.46 a chat only found out by asking for each job (owner, 29 Dec 2026).
+                if !gone(&root) || File::create_new(root.join("notified")).is_err() {
+                    continue;
+                }
+                "interrupted, no result: its process is gone (a restart of the computer or of AssCode ends background \
+                 jobs). Nothing more will come from it; start it again if its work is still needed"
+                    .into()
             } else {
                 "interrupted, no result".into()
             };
@@ -173,6 +183,7 @@ impl AssCodeTools {
     }
 
     pub(super) fn notices(&self) -> Vec<String> {
+        // (see `gone` below for when a job counts as cut off)
         if self.run_dir().join(LOCAL_INPUT).is_file() {
             // The local loop acknowledges these only after the next model call.
             return Vec::new();
@@ -189,5 +200,44 @@ impl AssCodeTools {
             result.push(format!("Background job {job}"));
         }
         result
+    }
+}
+
+/// A background job that will never report: no result, no runner, and not started a moment ago (between the start of
+/// a runner and the file with its number, and until it carries its own name, a new job looks the same).
+pub(crate) fn gone(job: &Path) -> bool {
+    let old = fs::metadata(job.join("spec.json"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(30));
+    old && !job.join("done.json").exists() && background::runner(job).is_none()
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::gone;
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
+
+    #[test]
+    fn a_job_cut_off_by_a_restart_is_told_and_a_new_or_finished_one_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let job = tmp.path();
+        let spec = job.join("spec.json");
+        fs::write(&spec, "{}").unwrap();
+        fs::write(job.join("runner.pid"), "999999999").unwrap();
+        assert!(!gone(job), "started a moment ago: its runner may not be there yet");
+        fs::File::options()
+            .write(true)
+            .open(&spec)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        assert!(gone(job), "an hour old, no result, no such process");
+        fs::write(job.join("done.json"), "{}").unwrap();
+        assert!(!gone(job), "it has a result");
     }
 }

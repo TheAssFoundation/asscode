@@ -2333,6 +2333,78 @@ fn skip_to_end() {
     win.close();
 }
 
+/// The status words by Send stand inside a bar that moves while this chat is working and is not drawn when it is not
+/// (owner, 29 December 2026).
+#[test]
+#[ignore = "isolated GTK display"]
+fn status_bar() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("status_bar") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let (made, folder) = long_chat(&store);
+    chat::save_tabs(&store, std::slice::from_ref(&made.id)).unwrap();
+    chat::save_focus(&store, Some(&made.id)).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let hint = widget::<gtk::Label>(&root, "chat-hint");
+    let bar = widget::<gtk::DrawingArea>(&root, "chat-working");
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
+    let shoot = |name: &str| {
+        if let Some(dir) = &proof {
+            wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join(name)).is_ok());
+        }
+    };
+    let around = || {
+        let (bar, words) = (bar.compute_bounds(&root).unwrap(), hint.compute_bounds(&root).unwrap());
+        bar.width() > 40. && bar.contains_rect(&words)
+    };
+    wait_for(|| hint.text().starts_with("Ctrl+Enter sends.") && hint.is_mapped());
+    settle(600);
+    assert_eq!(bar.opacity(), 0.0, "idle: no bar is drawn");
+    assert!(!hint.text().contains("Stop ends it"));
+    shoot("status-idle.png");
+    // This chat starts to answer.
+    fs::create_dir_all(folder.join("turns/41")).unwrap();
+    fs::write(folder.join("turns/41/stream.txt"), "Working on it.").unwrap();
+    fs::write(folder.join("running"), std::process::id().to_string()).unwrap();
+    wait_for(|| hint.text().contains("Answering… (Stop ends it)") && bar.opacity() == 1.0);
+    settle(300);
+    shoot("status-busy-first.png");
+    assert!(around(), "the bar is around the words: {:?} {:?}", bar.compute_bounds(&root), hint.compute_bounds(&root));
+    let mut pictures = Vec::new();
+    for n in 0..12 {
+        settle(150);
+        shoot(&format!("status-busy-{n:02}.png"));
+        if let Some(dir) = &proof {
+            pictures.push(fs::read(dir.join(format!("status-busy-{n:02}.png"))).unwrap());
+        }
+    }
+    if proof.is_some() {
+        pictures.dedup();
+        assert!(pictures.len() >= 6, "the bar moves: {} different pictures of 12", pictures.len());
+    }
+    // The answer is there.
+    fs::remove_file(folder.join("running")).unwrap();
+    wait_for(|| bar.opacity() == 0.0 && !hint.text().contains("Stop ends it"));
+    settle(300);
+    shoot("status-done.png");
+    win.close();
+}
+
 /// Decisions asked together: one window with all of them, nothing sent while one is open, every answer handed over at
 /// once; a window that is closed comes back; one question alone looks as before.
 #[test]
