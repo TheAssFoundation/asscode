@@ -1,0 +1,14 @@
+AC-50, 29 December 2026 13:35: the remember tool asked over its real protocol (asscode _mcp, private store), dist/note-limit/boundary.py
+
+built 1.0.47-1 (dist/asscode-1.0.47-1-x86_64.pkg.tar.zst, unpacked to /tmp)
+   1000 characters: accepted
+   1001 characters: accepted
+   1798 characters: accepted
+   1799 characters: accepted
+   1800 characters: accepted
+   1801 characters: REFUSED | this note has 1801 characters and a note can be at most 1800; keep it to one fact or decision, or save two notes
+
+installed 1.0.46-1 (/usr/bin/asscode), for comparison: the limit there is still 1000
+   1000 characters: accepted
+   1001 characters: REFUSED | a note can be at most 1000 characters; keep it to one fact or decision
+   1798, 1799, 1800, 1801 characters: REFUSED, same words
