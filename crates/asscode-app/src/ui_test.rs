@@ -77,6 +77,12 @@ fn desktop_commits_real_operator_actions() {
     // Settings this test saves (global instructions) go to a private config folder, never the owner's.
     let config_home = sandbox.path().join("config");
     unsafe { std::env::set_var("XDG_CONFIG_HOME", &config_home) };
+    // A Usage Meter of the test's own: opening the window and Refresh must both ask it for a new reading.
+    let meter = sandbox.path().join("runtime/usage-meter");
+    fs::create_dir_all(&meter).unwrap();
+    fs::write(meter.join("state.json"), "{}").unwrap();
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", sandbox.path().join("runtime")) };
+    let asked = meter.join("refresh");
     let root = sandbox.path().join("briefs");
     fs::create_dir_all(root.join(".handoffs")).unwrap();
     fs::create_dir_all(root.join("normal")).unwrap();
@@ -274,7 +280,10 @@ fn desktop_commits_real_operator_actions() {
         queue.started(&claim.key, std::process::id()).unwrap();
         let steer = widget::<gtk::Button>(&root, "steer-job");
         let reason = widget::<gtk::Entry>(&root, "reason");
+        wait_for(|| asked.is_file());
+        fs::remove_file(&asked).unwrap();
         widget::<gtk::Button>(&root, "refresh").emit_clicked();
+        wait_for(|| asked.is_file());
         wait_for(|| steer.is_visible() && gtk::prelude::WidgetExt::is_visible(&reason));
         reason.set_text("Preserve the original file");
         steer.emit_clicked();
@@ -438,6 +447,27 @@ fn desktop_commits_real_operator_actions() {
     assert!(settings.kvm && !settings.desktop && !settings.network && !settings.gpu);
     kvm.set_active(false);
     assert!(!asscode_store::settings::load(&store).kvm);
+    // The scratch folder: only a real folder is taken, and an empty box switches /scratch off again.
+    let scratch = widget::<gtk::Entry>(&root, "setting-scratch");
+    let save_scratch = widget::<gtk::Button>(&root, "save-scratch");
+    assert_eq!(scratch.text(), "");
+    scratch.set_text("not/a/full/path");
+    save_scratch.emit_clicked();
+    assert!(asscode_store::settings::load(&store).scratch.is_none());
+    let drive = tempfile::tempdir().unwrap();
+    scratch.set_text(drive.path().to_str().unwrap());
+    save_scratch.emit_clicked();
+    assert_eq!(asscode_store::settings::load(&store).scratch.as_deref(), Some(drive.path()));
+    if let Some(path) = std::env::var_os("ASSCODE_SCRATCH_PROOF") {
+        let child = window.child().unwrap().downcast::<gtk::Box>().unwrap();
+        let window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
+        let path = PathBuf::from(path);
+        scratch.grab_focus();
+        wait_for(|| capture_view(&window, &child, &path).is_ok());
+    }
+    scratch.set_text("");
+    save_scratch.emit_clicked();
+    assert_eq!(asscode_store::settings::load(&store), asscode_store::settings::Settings::default());
     network.set_active(true);
     assert!(asscode_store::settings::load(&store).network);
     desktop.set_active(true);
@@ -819,6 +849,32 @@ fn desktop_commits_real_operator_actions() {
         let path = PathBuf::from(path);
         wait_for(|| capture_view(&app_window, &child, &path).is_ok());
     }
+    // Failures: what came up in several turns is listed, worst first; Fixed and Ignore take it away.
+    use asscode_store::failures;
+    let lib = "error while loading shared libraries: libfoo.so.2: cannot open shared object file: No such file";
+    for (error, turns) in [("bash: line 4: rg: command not found", 2), (lib, 4), ("error: happened once", 1)] {
+        for turn in 0..turns {
+            let (id, _) =
+                failures::record(&store, "bash", error, "foo --old", &workspace, &format!("turn {turn}")).unwrap();
+            failures::worked(&store, &id, "foo --new").unwrap();
+        }
+    }
+    widget::<gtk::ToggleButton>(&root, "nav-12").set_active(true);
+    wait_for(|| widget::<gtk::Label>(&root, "failure-error").text().contains("libfoo.so.2"));
+    assert!(widget::<gtk::Label>(&root, "failure-error").selection_bounds().is_none());
+    assert!(!widget::<gtk::ToggleButton>(&root, "nav-7").is_active());
+    if let Some(path) = std::env::var_os("ASSCODE_DESKTOP_PROOF_FAILURES") {
+        let child = window.child().unwrap().downcast::<gtk::Box>().unwrap();
+        let app_window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
+        let path = PathBuf::from(path);
+        wait_for(|| capture_view(&app_window, &child, &path).is_ok());
+    }
+    widget::<gtk::Button>(&root, "failure-fixed").emit_clicked();
+    wait_for(|| widget::<gtk::Label>(&root, "failure-error").text().contains("rg: command not found"));
+    assert_eq!(failures::load(&store).len(), 2, "gone from the list");
+    widget::<gtk::Button>(&root, "failure-ignore").emit_clicked();
+    wait_for(|| widget::<gtk::Label>(&root, "failures-none").is_visible());
+    assert_eq!(failures::load(&store).iter().filter(|each| each.ignored).count(), 1);
     // A model's question: the window shows it; picking an option and Answer hands that answer back.
     let options = vec![
         asscode_store::questions::Choice {
@@ -1955,4 +2011,543 @@ fn cut_off_chat_continues() {
         capture_view(&win, &win.child().unwrap(), &dir.join("continued.png")).unwrap();
     }
     win.close();
+}
+
+/// Run the window test `name` in a process and home of its own; true inside that process.
+fn in_own_process(name: &str) -> bool {
+    if std::env::var_os("ASSCODE_OWN_PROCESS").is_some() {
+        return true;
+    }
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let dir = tmp.path();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", &format!("ui::tests::{name}"), "--nocapture"])
+        .env("ASSCODE_OWN_PROCESS", "1")
+        .env("ASSCODE_NO_CONTINUE", "1")
+        .env("ASSCODE_DESKTOP_NO_AUTOSTART", "1")
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    false
+}
+
+fn answer(turn: u32, piece: u32) -> String {
+    format!(
+        "## Step {turn}.{piece}\nThe **build** ran and `cargo` was happy, so the next part could start. {}\n\n\
+             ```sh\ncargo test --locked # {turn}.{piece}\n```\n",
+        "Some more words about what was found and why it matters. ".repeat(8)
+    )
+}
+
+/// A chat of 40 answers with 60 tool calls each and 240 MB of replaced pictures; its folder.
+fn long_chat(store: &std::path::Path) -> (asscode_core::chat::Chat, PathBuf) {
+    use asscode_core::chat;
+    let made = chat::create(store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
+    let folder = store.join("chats").join(&made.id);
+    let mut log = String::new();
+    let line = |role: &str, text: String, turn: Option<u32>| {
+        let message = chat::Message { role: role.into(), text, time: 1_797_070_003, turn };
+        serde_json::to_string(&message).unwrap() + "\n"
+    };
+    for turn in 1..=40u32 {
+        let dir = folder.join("turns").join(turn.to_string());
+        fs::create_dir_all(dir.join("undo")).unwrap();
+        let (mut stream, mut tools) = (String::new(), String::new());
+        for call in 0..60 {
+            if call % 10 == 0 {
+                stream.push_str(&format!("{}\n", answer(turn, call / 10)));
+            }
+            stream.push_str(&format!("[tool: bash {{\"command\":\"make part-{turn}-{call}\"}}]\n"));
+            let entry = json!({"tool":"bash","args":{"command":format!("make part-{turn}-{call}")},"verdict":"ok",
+                "detail":format!("exit status 0\n{}", "one line of output\n".repeat(20))});
+            tools.push_str(&format!("{entry}\n"));
+        }
+        stream.push_str(&format!("The end of answer {turn}."));
+        fs::write(dir.join("stream.txt"), stream).unwrap();
+        fs::write(dir.join("tools.jsonl"), tools).unwrap();
+        log += &line("you", format!("Question number {turn}, please look at it"), None);
+        log += &line("model", format!("The end of answer {turn}."), Some(turn));
+    }
+    // Pictures the model replaced: 60 copies of 2 MB before and after.
+    let undo = folder.join("turns/20/undo");
+    let picture: Vec<u8> = (0..2_000_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    for n in 0..60 {
+        asscode_mcp::changes::record(
+            &undo,
+            std::path::Path::new(&format!("shot-{n}.png")),
+            Some((&picture, 0o644)),
+            &picture,
+        )
+        .unwrap();
+    }
+    fs::write(folder.join("messages.jsonl"), log).unwrap();
+    (made, folder)
+}
+
+/// A long chat must cost next to nothing while nobody types: it once read every saved file copy of the chat (1.3 GB)
+/// three times a second and drew at the display's full rate. Prints what it measured; the limits are generous.
+#[test]
+#[ignore = "isolated GTK display"]
+fn long_chat_stays_cheap() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("long_chat_stays_cheap") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let (made, folder) = long_chat(&store);
+    chat::save_tabs(&store, std::slice::from_ref(&made.id)).unwrap();
+    chat::save_focus(&store, Some(&made.id)).unwrap();
+
+    let started = Instant::now();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let view = widget::<gtk::TextView>(&root, "chat-view");
+    let text = || {
+        let buffer = view.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+    };
+    wait_for(|| text().contains("The end of answer 40."));
+    let shown = started.elapsed();
+    let settle = |seconds: f32| {
+        let since = Instant::now();
+        while since.elapsed().as_secs_f32() < seconds {
+            if !glib::MainContext::default().iteration(false) {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    };
+    let used = || {
+        let stat = fs::read_to_string("/proc/self/stat").unwrap();
+        let ticks: Vec<u64> =
+            stat.rsplit(')').next().unwrap().split_whitespace().skip(11).take(2).map(|n| n.parse().unwrap()).collect();
+        let io = fs::read_to_string("/proc/self/io").unwrap();
+        let read: u64 = io.lines().next().unwrap().trim_start_matches("rchar: ").parse().unwrap();
+        (ticks.iter().sum::<u64>() as f64 / 100., read)
+    };
+    let measure = |name: &str, during: &dyn Fn(u32)| {
+        let clock = win.frame_clock().unwrap();
+        let (frames, before) = (clock.frame_counter(), used());
+        for second in 0..5 {
+            during(second);
+            settle(1.);
+        }
+        let after = used();
+        let (cpu, read) = ((after.0 - before.0) * 20., (after.1 - before.1) as f64 / 5e6);
+        let frames = (clock.frame_counter() - frames) / 5;
+        println!("MEASURED {name}: {cpu:.0} % of one core, {read:.1} MB/s read, {frames} frames/s");
+        (cpu, read, frames)
+    };
+    println!("MEASURED open: {} ms", shown.as_millis());
+    settle(4.);
+    let idle = measure("idle", &|_| {});
+    // The next answer is being written: a line of text and a call each second.
+    fs::create_dir_all(folder.join("turns/41")).unwrap();
+    fs::write(folder.join("running"), std::process::id().to_string()).unwrap();
+    let live = measure("answering", &|second| {
+        let stream: String = (0..=second)
+            .map(|n| format!("{}\n[tool: bash {{\"command\":\"make live-{n}\"}}]\n", answer(41, n)))
+            .collect();
+        fs::write(folder.join("turns/41/stream.txt"), stream).unwrap();
+    });
+    if std::env::var_os("ASSCODE_LONG_MEASURE_ONLY").is_none() {
+        assert!(idle.0 < 10. && idle.1 < 5. && idle.2 < 10, "an idle long chat is busy: {idle:?}");
+        assert!(live.0 < 40. && live.1 < 20., "an answer in a long chat is slow: {live:?}");
+    }
+    win.close();
+}
+
+/// Scrolled up, the reader is left there while the answer goes on, and one press goes back to the end and follows it
+/// again; messages that are not laid out come with a press at the top, without moving what is being read.
+#[test]
+#[ignore = "isolated GTK display"]
+fn skip_to_end() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("skip_to_end") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let (made, folder) = long_chat(&store);
+    chat::save_tabs(&store, std::slice::from_ref(&made.id)).unwrap();
+    chat::save_focus(&store, Some(&made.id)).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let view = widget::<gtk::TextView>(&root, "chat-view");
+    let (skip, earlier) = (widget::<gtk::Button>(&root, "chat-skip"), widget::<gtk::Button>(&root, "chat-earlier"));
+    let text = || {
+        let buffer = view.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+    };
+    let place = view.vadjustment().unwrap();
+    let at_end = || place.upper() > place.page_size() * 2. && place.upper() - place.page_size() - place.value() < 2.;
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
+    let shoot = |name: &str| {
+        if let Some(dir) = &proof {
+            settle(300);
+            wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join(name)).is_ok());
+        }
+    };
+    let wheel = view
+        .parent()
+        .unwrap()
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|o| o.downcast::<gtk::EventControllerScroll>().ok())
+        .find(|c| c.propagation_phase() == gtk::PropagationPhase::Capture)
+        .unwrap();
+    let by_hand = |value: f64| {
+        wheel.emit_by_name::<bool>("scroll", &[&0f64, &-1f64]);
+        place.set_value(value);
+    };
+    // A chat opens at its newest message, and only the newest part of a long one is laid out.
+    wait_for(|| text().contains("The end of answer 40.") && at_end());
+    assert!(!text().contains("Question number 1,") && !skip.is_visible() && !earlier.is_visible());
+    // Code boxes have the view's width.
+    let wanted = view.width() - view.left_margin() - view.right_margin() - 28;
+    let code = widget::<gtk::Button>(&root, "chat-copy-code").parent().unwrap().parent().unwrap();
+    wait_for(|| code.width_request() == wanted);
+
+    // While an answer is written.
+    let live = folder.join("turns/41");
+    fs::create_dir_all(&live).unwrap();
+    fs::write(folder.join("running"), std::process::id().to_string()).unwrap();
+    let write = |pieces: u32| {
+        fs::write(live.join("stream.txt"), (0..pieces).map(|n| answer(41, n)).collect::<String>()).unwrap();
+    };
+    write(2);
+    wait_for(|| text().contains("Step 41.1") && at_end());
+    settle(400);
+    assert!(!skip.is_visible(), "nothing to skip at the end");
+    shoot("at-end.png");
+    let middle = (place.upper() / 2.).round();
+    by_hand(middle);
+    wait_for(|| skip.is_visible());
+    write(4);
+    wait_for(|| text().contains("Step 41.3"));
+    settle(600);
+    assert!((place.value() - middle).abs() < 2., "left where it was read: {} {middle}", place.value());
+    shoot("scrolled-up.png");
+    skip.emit_clicked();
+    wait_for(|| at_end() && !skip.is_visible());
+    shoot("skipped.png");
+    // The same once more for a clip: read further up while text arrives, then skip.
+    if let Some(dir) = std::env::var_os("ASSCODE_LONG_FRAMES").map(PathBuf::from) {
+        let (began, frame) = (Instant::now(), std::cell::Cell::new(0u32));
+        let film = |ms: u128| {
+            let since = Instant::now();
+            while since.elapsed().as_millis() < ms {
+                settle(20);
+                if began.elapsed().as_millis() >= u128::from(frame.get()) * 100
+                    && capture_view(&win, &win.child().unwrap(), &dir.join(format!("{:04}.png", frame.get()))).is_ok()
+                {
+                    frame.set(frame.get() + 1);
+                }
+            }
+        };
+        let grow = |from: usize, to: usize| {
+            let whole: String = (0..6).map(|n| answer(41, n)).collect();
+            for part in from..to {
+                let end = whole.len() * part / 40;
+                fs::write(live.join("stream.txt"), whole.get(..end).unwrap_or(&whole)).unwrap();
+                film(250);
+            }
+        };
+        grow(26, 32);
+        for step in 1..=12 {
+            by_hand(place.upper() - place.page_size() - f64::from(step) * 60.);
+            film(100);
+        }
+        grow(32, 38);
+        film(500);
+        skip.emit_clicked();
+        grow(38, 41);
+        film(1200);
+        assert!(at_end());
+    }
+    write(7);
+    wait_for(|| text().contains("Step 41.6") && at_end());
+    settle(600);
+    assert!(at_end() && !skip.is_visible(), "the end is followed again");
+
+    // The part that is not laid out.
+    by_hand(0.);
+    wait_for(|| earlier.is_visible() && skip.is_visible());
+    shoot("top.png");
+    let first = text().lines().find(|line| line.contains("Question number")).unwrap().to_owned();
+    let top = || {
+        let (_, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, 10, 30);
+        let (mut from, _) = view.line_at_y(y);
+        let mut to = from;
+        to.forward_to_line_end();
+        from.set_line_offset(0);
+        view.buffer().text(&from, &to, false).to_string()
+    };
+    let reading = top();
+    earlier.emit_clicked();
+    wait_for(|| {
+        !text().trim_start().contains(&format!("You\n{first}")) || !text().starts_with(&format!("You\n{first}"))
+    });
+    settle(700);
+    assert_eq!(top(), reading, "what was being read stays in place");
+    shoot("earlier.png");
+    for _ in 0..40 {
+        if text().contains("Question number 1,") {
+            break;
+        }
+        by_hand(0.);
+        wait_for(|| earlier.is_visible());
+        let before = text().len();
+        earlier.emit_clicked();
+        wait_for(|| text().len() > before);
+        settle(300);
+    }
+    assert!(text().contains("Question number 1,") && text().contains("Step 41.6"), "the whole chat can be read");
+    by_hand(0.);
+    settle(300);
+    assert!(!earlier.is_visible());
+    skip.emit_clicked();
+    wait_for(|| at_end() && !skip.is_visible());
+    win.close();
+}
+
+/// The status words by Send stand inside a bar that moves while this chat is working and is not drawn when it is not
+/// (owner, 29 December 2026).
+#[test]
+#[ignore = "isolated GTK display"]
+fn status_bar() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("status_bar") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let (made, folder) = long_chat(&store);
+    chat::save_tabs(&store, std::slice::from_ref(&made.id)).unwrap();
+    chat::save_focus(&store, Some(&made.id)).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let hint = widget::<gtk::Label>(&root, "chat-hint");
+    let bar = widget::<gtk::DrawingArea>(&root, "chat-working");
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
+    let shoot = |name: &str| {
+        if let Some(dir) = &proof {
+            wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join(name)).is_ok());
+        }
+    };
+    let around = || {
+        let (bar, words) = (bar.compute_bounds(&root).unwrap(), hint.compute_bounds(&root).unwrap());
+        bar.width() > 40. && bar.contains_rect(&words)
+    };
+    wait_for(|| hint.text().starts_with("Ctrl+Enter sends.") && hint.is_mapped());
+    settle(600);
+    assert_eq!(bar.opacity(), 0.0, "idle: no bar is drawn");
+    assert!(!hint.text().contains("Stop ends it"));
+    shoot("status-idle.png");
+    // This chat starts to answer.
+    fs::create_dir_all(folder.join("turns/41")).unwrap();
+    fs::write(folder.join("turns/41/stream.txt"), "Working on it.").unwrap();
+    fs::write(folder.join("running"), std::process::id().to_string()).unwrap();
+    wait_for(|| hint.text().contains("Answering… (Stop ends it)") && bar.opacity() == 1.0);
+    settle(300);
+    shoot("status-busy-first.png");
+    assert!(around(), "the bar is around the words: {:?} {:?}", bar.compute_bounds(&root), hint.compute_bounds(&root));
+    let mut pictures = Vec::new();
+    for n in 0..12 {
+        settle(150);
+        shoot(&format!("status-busy-{n:02}.png"));
+        if let Some(dir) = &proof {
+            pictures.push(fs::read(dir.join(format!("status-busy-{n:02}.png"))).unwrap());
+        }
+    }
+    if proof.is_some() {
+        pictures.dedup();
+        assert!(pictures.len() >= 6, "the bar moves: {} different pictures of 12", pictures.len());
+    }
+    // The answer is there.
+    fs::remove_file(folder.join("running")).unwrap();
+    wait_for(|| bar.opacity() == 0.0 && !hint.text().contains("Stop ends it"));
+    settle(300);
+    shoot("status-done.png");
+    win.close();
+}
+
+/// Decisions asked together: one window with all of them, nothing sent while one is open, every answer handed over at
+/// once; a window that is closed comes back; one question alone looks as before.
+#[test]
+#[ignore = "isolated GTK display"]
+fn decisions_together() {
+    use asscode_store::questions::{self, Ask, Choice};
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("decisions_together") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let main = app.active_window().unwrap();
+    let ask = |question: &str, multiple: bool, options: &[(&str, &str)]| Ask {
+        question: question.into(),
+        multiple,
+        options: options
+            .iter()
+            .map(|(label, description)| Choice { label: (*label).into(), description: (*description).into() })
+            .collect(),
+    };
+    let ids = questions::ask_all(
+        &store,
+        vec![
+            ask(
+                "When a model says \"finished\" but the backlog still has open items, what should happen?",
+                false,
+                &[
+                    ("Send it back, at most 3 times (Recommended)", "It continues by itself, then asks you."),
+                    ("Only warn me", "The answer is marked and nothing continues by itself."),
+                ],
+            ),
+            ask("What may helper models do?", false, &[("Read only (Recommended)", "They report back."), ("Edit", "")]),
+            ask("Which platforms should be tested?", true, &[("Linux desktop", ""), ("Steam Deck", ""), ("VM", "")]),
+            ask(
+                "Which browser should be used?",
+                false,
+                &[("Its own (Recommended)", "None of your logins."), ("Mine", "")],
+            ),
+        ],
+        tmp.path(),
+    )
+    .unwrap();
+    let windows = || -> Vec<gtk::Window> {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .filter(|window| window.widget_name() == "question-window" && window.is_mapped())
+            .collect()
+    };
+    fn all<T: IsA<gtk::Widget>>(root: &gtk::Widget, name: &str, found: &mut Vec<T>) {
+        if root.widget_name() == name {
+            found.push(root.clone().downcast::<T>().unwrap());
+        }
+        let mut child = root.first_child();
+        while let Some(current) = child {
+            all(&current, name, found);
+            child = current.next_sibling();
+        }
+    }
+    let shoot = |window: &gtk::Window, name: &str| {
+        if let Some(dir) = std::env::var_os("ASSCODE_DECISIONS_PROOF").map(PathBuf::from) {
+            let since = Instant::now();
+            wait_for(|| since.elapsed() > Duration::from_millis(300));
+            wait_for(|| capture_view(window, &window.child().unwrap(), &dir.join(name)).is_ok());
+        }
+    };
+    wait_for(|| windows().len() == 1);
+    // Closing it answers nothing; the same window comes back.
+    windows()[0].close();
+    wait_for(|| windows().is_empty());
+    assert_eq!(questions::pending(&store).len(), 4);
+    wait_for(|| windows().len() == 1);
+    let window = windows().remove(0);
+    let root = window.clone().upcast::<gtk::Widget>();
+    let (mut options, mut texts, mut skips) = (Vec::new(), Vec::new(), Vec::new());
+    all::<gtk::CheckButton>(&root, "question-option", &mut options);
+    all::<gtk::Entry>(&root, "question-text", &mut texts);
+    all::<gtk::CheckButton>(&root, "question-skip-one", &mut skips);
+    assert_eq!((options.len(), texts.len(), skips.len()), (9, 4, 4));
+    let (send, note) = (widget::<gtk::Button>(&root, "question-answer"), widget::<gtk::Label>(&root, "question-note"));
+    let place = widget::<gtk::ScrolledWindow>(&root, "question-scroll").vadjustment();
+    // Laid out a moment after it is mapped.
+    wait_for(|| window.height() > 0 && place.page_size() > 0.);
+    eprintln!("SIZE window {} list {} of {}", window.height(), place.page_size(), place.upper());
+    assert!(window.height() <= 820, "fits a small screen: {}", window.height());
+    assert!(place.upper() > place.page_size(), "this many questions scroll");
+    shoot(&window, "all.png");
+    // The groups are independent: a choice in one question leaves the others alone.
+    options[0].set_active(true);
+    options[2].set_active(true);
+    assert!(options[0].is_active() && options[2].is_active());
+    options[4].set_active(true);
+    options[6].set_active(true);
+    send.emit_clicked();
+    assert!(note.text().starts_with("Question 4 has no answer yet"), "{}", note.text());
+    assert_eq!(questions::pending(&store).len(), 4, "nothing is sent until every question is answered or skipped");
+    wait_for(|| place.value() > 0.);
+    shoot(&window, "one-open.png");
+    skips[1].set_active(true);
+    assert!(!options[2].is_sensitive() && !texts[1].is_sensitive() && options[0].is_sensitive());
+    texts[3].set_text("Firefox, own profile");
+    send.emit_clicked();
+    wait_for(|| windows().is_empty());
+    let answers: Vec<_> = ids.iter().map(|id| questions::take_answer(&store, id).unwrap()).collect();
+    assert_eq!(answers[0].chosen, ["Send it back, at most 3 times (Recommended)"]);
+    assert!(answers[1].skipped && answers[1].chosen.is_empty());
+    assert_eq!(answers[2].chosen, ["Linux desktop", "VM"]);
+    assert_eq!(answers[3].text, "Firefox, own profile");
+
+    // Skip all, and a call the model gave up on.
+    let two = || vec![ask("A?", false, &[("1", ""), ("2", "")]), ask("B?", false, &[("1", ""), ("2", "")])];
+    let ids = questions::ask_all(&store, two(), tmp.path()).unwrap();
+    wait_for(|| windows().len() == 1);
+    widget::<gtk::Button>(windows()[0].upcast_ref(), "question-skip").emit_clicked();
+    wait_for(|| windows().is_empty());
+    assert!(ids.iter().all(|id| questions::take_answer(&store, id).unwrap().skipped));
+    let ids = questions::ask_all(&store, two(), tmp.path()).unwrap();
+    wait_for(|| windows().len() == 1);
+    for id in &ids {
+        questions::withdraw(&store, id);
+    }
+    wait_for(|| windows().is_empty());
+
+    // One question alone: no numbers, no scrolling, no per-question skip.
+    let id = questions::ask(&store, "Save as a copy?", two().remove(0).options, false, tmp.path()).unwrap();
+    wait_for(|| windows().len() == 1);
+    let window = windows().remove(0);
+    let root = window.clone().upcast::<gtk::Widget>();
+    let mut skips = Vec::new();
+    all::<gtk::CheckButton>(&root, "question-skip-one", &mut skips);
+    assert!(skips.is_empty());
+    assert_eq!(widget::<gtk::Button>(&root, "question-answer").label().unwrap(), "Answer");
+    shoot(&window, "alone.png");
+    widget::<gtk::CheckButton>(&root, "question-option").set_active(true);
+    widget::<gtk::Button>(&root, "question-answer").emit_clicked();
+    wait_for(|| windows().is_empty());
+    assert_eq!(questions::take_answer(&store, &id).unwrap().chosen, ["1"]);
+    main.close();
 }

@@ -45,6 +45,29 @@ class Usage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.parse()
 
+    def test_unused_window_marked_active(self):
+        """Right after the weekly reset, before anything is sent: nothing used, no 5-hour window open yet, and the
+        session limit is the one marked active. Refusing this kept AssCode from ever opening a window."""
+        self.week['percent'] = self.model['percent'] = 0
+        self.session['is_active'] = True
+        general = self.parse()[0]
+        self.assertEqual([w['remaining'] for w in general['windows']], [100, 100])
+        self.assertIsNone(general['windows'][0]['resets_at'])
+        self.session['percent'] = 1
+        with self.assertRaisesRegex(helper.InvalidLimit, 'missing reset'):
+            self.parse()
+
+    @patch.object(helper.subprocess, 'run')
+    def test_failure_names_the_rule_but_never_the_output(self, run):
+        meter = helper.ClaudeLimits()
+        meter.binary = '/usr/bin/claude'
+        self.session['percent'] = 1
+        for stream, why in ((self.stream(), 'missing reset'), ('private detail', 'JSONDecodeError')):
+            run.side_effect = [helper.subprocess.CompletedProcess([], 0, stdout=x) for x in
+                               ('2.1.352 (Claude Code)', '{"loggedIn":true,"authMethod":"claude.ai"}', stream)]
+            meter._query()
+            self.assertEqual(meter.snapshot, ([], 'Claude Code /usage unavailable (%s)' % why))
+
     def test_no_turns_or_cost(self):
         for key in ('num_turns', 'total_cost_usd'):
             self.result[key] = 1

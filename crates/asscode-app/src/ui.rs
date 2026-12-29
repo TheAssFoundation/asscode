@@ -1,8 +1,8 @@
 use crate::{
     APP_ID,
     backend::{
-        Action, Backend, PAGE_CHAT, PAGE_GITHUB, PAGE_HISTORY, PAGE_MEMORY, PAGE_QUEUE, PAGE_REVIEW, PAGE_SETTINGS,
-        PAGE_USAGE, Row, View, brief_prompt, is_task_page,
+        Action, Backend, PAGE_CHAT, PAGE_FAILURES, PAGE_GITHUB, PAGE_HISTORY, PAGE_MEMORY, PAGE_QUEUE, PAGE_REVIEW,
+        PAGE_SETTINGS, PAGE_USAGE, Row, View, brief_prompt, is_task_page,
     },
     layout::Layout,
 };
@@ -46,7 +46,9 @@ struct Controls {
 }
 
 fn worker(mut backend: Backend, requests: Receiver<Request>, updates: Sender<Update>) {
-    let mut previous = None;
+    let mut previous: Option<View> = None;
+    // Every opening and every Refresh asks for new plan limits, not the meter's last ones.
+    let mut recheck = Some(asscode_providers::admission::recheck());
     // Startup: the supervisor runs whenever the app is open; providers and handoffs are found automatically.
     let mut startup = Some(match backend.autostart() {
         Ok(Some(text)) => Ok(text),
@@ -79,6 +81,7 @@ fn worker(mut backend: Backend, requests: Receiver<Request>, updates: Sender<Upd
                 true
             }
             Ok(Request::Refresh) => {
+                recheck = Some(asscode_providers::admission::recheck());
                 if let Err(error) = backend.import_roots() {
                     notice = Some(Err(error));
                 }
@@ -153,6 +156,13 @@ fn worker(mut backend: Backend, requests: Receiver<Request>, updates: Sender<Upd
         // Queue and command approvals can change independently of this window; the supervisor's state is shown at
         // once on every page.
         let force = force || state_changed || (auto_changed && backend.page == 1);
+        // The answer to a recheck arrives seconds later: show it on whichever page is open.
+        let force = force
+            || (recheck.is_some()
+                && previous.as_ref().is_some_and(|view| view.meters != asscode_providers::admission::meters()));
+        if recheck.as_mut().is_some_and(|recheck| !recheck.follow()) {
+            recheck = None;
+        }
         let view = if force || backend.page == 2 || is_task_page(backend.page) {
             match backend.view() {
                 Ok(view) if force || previous.as_ref() != Some(&view) => {
@@ -391,6 +401,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         (3, "Folders"),
         (PAGE_GITHUB, "GitHub"),
         (PAGE_MEMORY, "Memory"),
+        (PAGE_FAILURES, "Failures"),
         (PAGE_USAGE, "Usage"),
         (PAGE_SETTINGS, "Settings"),
     ] {
@@ -1080,6 +1091,57 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             show_notice(&notice, asscode_store::settings::save(&store, &current).map(|()| "Settings saved.".into()));
         });
     }
+    // A folder on a drive for what must outlive a restart: /scratch in every sandbox.
+    settings_view.append(&label("Scratch folder on a drive", "detail-title"));
+    let scratch_note = label(
+        "Sandboxed commands get their own folder in it at /scratch, for results and for builds under 1 GiB that must \
+         outlive a restart (RAM does not). AssCode keeps its runs/ and logs/ under 50 GiB by removing the oldest first. \
+         A folder with a file named KEEP in it stays and does not count. Empty: no /scratch.",
+        "muted",
+    );
+    scratch_note.set_wrap(true);
+    settings_view.append(&scratch_note);
+    let scratch_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let scratch_entry = entry("/path/to/a/folder on a drive");
+    scratch_entry.set_widget_name("setting-scratch");
+    let save_scratch = gtk::Button::with_label("Save folder");
+    save_scratch.set_widget_name("save-scratch");
+    scratch_row.append(&scratch_entry);
+    scratch_row.append(&save_scratch);
+    settings_view.append(&scratch_row);
+    {
+        let (entry, place) = (scratch_entry.clone(), store.clone());
+        let reload = move || {
+            let current = asscode_store::settings::load(&place).scratch;
+            entry.set_text(&current.map(|path| path.display().to_string()).unwrap_or_default());
+        };
+        reload();
+        settings_view.connect_map(move |_| reload());
+    }
+    {
+        let (entry, place, notice) = (scratch_entry.clone(), store.clone(), notice.clone());
+        save_scratch.connect_clicked(move |_| {
+            let text = entry.text();
+            let text = text.trim();
+            let result = (|| -> Result<String> {
+                let mut current = asscode_store::settings::load(&place);
+                current.scratch = if text.is_empty() {
+                    None
+                } else {
+                    let path = PathBuf::from(text);
+                    anyhow::ensure!(path.is_absolute() && path.is_dir(), "{text} is not a folder (give its full path)");
+                    Some(path)
+                };
+                asscode_store::settings::save(&place, &current)?;
+                Ok(if text.is_empty() {
+                    "No scratch folder: sandboxes have no /scratch.".into()
+                } else {
+                    "Scratch folder saved; it applies from the next command.".into()
+                })
+            })();
+            show_notice(&notice, result);
+        });
+    }
     // AssCode's own instructions for every model, in ~/.config/asscode/AGENTS.md.
     let instructions_path = asscode_store::settings::global_instructions_path();
     settings_view.append(&label("Instructions for every model", "detail-title"));
@@ -1670,6 +1732,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         notice.clone(),
     );
     stack.add_named(&memory_page, Some("memory"));
+    stack.add_named(&crate::failures_ui::build(store.clone(), notice.clone()), Some("failures"));
     let open_chat = Rc::clone(&chat_page.open);
     {
         let store = store.clone();
@@ -1740,6 +1803,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
                     PAGE_SETTINGS => "settings",
                     PAGE_CHAT => "chat",
                     PAGE_MEMORY => "memory",
+                    PAGE_FAILURES => "failures",
                     3 => "folders",
                     PAGE_GITHUB => "github",
                     _ => "browser",
@@ -2568,6 +2632,7 @@ impl Widgets {
             PAGE_CHAT => "Talk to a model. Each tab is one conversation it remembers.".into(),
             PAGE_USAGE => "Usage Meter readings for Claude and OpenAI.".into(),
             PAGE_MEMORY => "What models remember about each workspace between sessions.".into(),
+            PAGE_FAILURES => "What keeps going wrong, counted by AssCode itself.".into(),
             _ => String::new(),
         };
         self.heading.set_text(&heading);

@@ -125,6 +125,7 @@ pub const PAGE_CHAT: i32 = 8;
 pub const PAGE_MEMORY: i32 = 9;
 pub const PAGE_USAGE: i32 = 10;
 pub const PAGE_GITHUB: i32 = 11;
+pub const PAGE_FAILURES: i32 = 12;
 
 pub fn is_task_page(page: i32) -> bool {
     matches!(page, PAGE_QUEUE | PAGE_REVIEW | PAGE_HISTORY)
@@ -225,6 +226,8 @@ pub struct Backend {
     store: PathBuf,
     service: Option<Child>,
     transcript: Option<(String, String)>,
+    /// The open task's file changes, so a refresh does not read them all again.
+    changes: std::cell::RefCell<asscode_mcp::changes::Seen>,
     policy: Option<(String, String)>,
     settings: Settings,
     auto_status: String,
@@ -252,6 +255,7 @@ impl Backend {
             store,
             service: None,
             transcript: None,
+            changes: Default::default(),
             policy: None,
             settings,
             providers: Vec::new(),
@@ -712,6 +716,7 @@ impl Backend {
             PAGE_SETTINGS => view.title = "Settings".into(),
             PAGE_CHAT => view.title = "Chat".into(),
             PAGE_MEMORY => view.title = "Memory".into(),
+            PAGE_FAILURES => view.title = "Failures".into(),
             _ => bail!("unrecognized desktop view"),
         }
         Ok(view)
@@ -844,8 +849,11 @@ impl Backend {
                 && attempts.iter().any(|dir| dir.join("result.json").is_file());
             // File changes across all of this task's attempts, as diffs.
             let mut changes = Vec::new();
-            for (index, dir) in attempts.iter().enumerate() {
-                let batch = asscode_mcp::changes::changes(&dir.join("undo")).unwrap_or_default();
+            let folders: Vec<PathBuf> = attempts.iter().map(|dir| dir.join("undo")).collect();
+            let mut seen = self.changes.borrow_mut();
+            seen.keep(&folders);
+            for (index, undo) in folders.iter().enumerate() {
+                let batch = seen.changes(undo).to_vec();
                 if index >= attempts.len() - open.len()
                     && !matches!(state, "queued" | "starting" | "running" | "interrupted")
                 {

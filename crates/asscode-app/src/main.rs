@@ -2,6 +2,7 @@ mod announce;
 mod backend;
 mod chat_ui;
 mod context_ui;
+mod failures_ui;
 mod folders;
 mod folders_ui;
 mod github_ui;

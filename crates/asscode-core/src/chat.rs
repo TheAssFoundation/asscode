@@ -7,6 +7,7 @@
 pub mod attachment;
 pub mod review;
 mod title;
+use crate::finish;
 use anyhow::{Context, Result, bail, ensure};
 use asscode_mcp::updates;
 use asscode_providers::{Job, Provider, Session, Stop, ToolAccess};
@@ -62,7 +63,7 @@ fn root(store: &Path) -> PathBuf {
     store.join("chats")
 }
 
-fn dir(store: &Path, id: &str) -> Result<PathBuf> {
+pub fn dir(store: &Path, id: &str) -> Result<PathBuf> {
     ensure!(
         !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "bad chat id"
@@ -311,8 +312,10 @@ pub fn continue_interrupted(store: &Path, id: &str) -> Result<Option<u32>> {
              - The step that was running when the cut came may be half done. Look at the real state first (the files, \
              git status, the project's BACKLOG.md and SESSION.md, installed versions, job lists) and do not repeat a \
              side effect before checking whether it already happened.\n\
+             - {}\n\
              - Then carry on with the interrupted work until it is finished and report as usual, saying what the cut \
-             cost, if anything.\n\nThe owner's message you were working on:\n\n{asked}"
+             cost, if anything.\n\nThe owner's message you were working on:\n\n{asked}",
+            updates::RULES_FIRST
         );
         let mut prompt = prompt;
         if !calls.is_empty() {
@@ -441,6 +444,7 @@ pub fn send(store: &Path, id: &str, text: &str) -> Result<u32> {
 pub fn send_files(store: &Path, id: &str, text: &str, files: &[Attachment]) -> Result<u32> {
     let _guard = inbox_lock(&dir(store, id)?)?;
     ensure!(running(store, id).is_none(), "the model is still answering the last message");
+    finish::owner_wrote(store, id);
     prepare_turn(store, id, text, files, false)
 }
 
@@ -489,9 +493,15 @@ fn prepare_turn(store: &Path, id: &str, text: &str, files: &[Attachment], correc
         }
         if history.is_empty() { text.to_owned() } else { format!("Conversation so far:\n\n{history}Owner: {text}") }
     } else {
+        // A turn that was stopped or failed left no answer, and often no trace in the model's own session (a first
+        // turn's session is only kept once it has answered): what the owner asked then goes with the new message.
+        let text = match unanswered(&messages(store, id)) {
+            Some(earlier) if !correction_only => format!("{earlier}{text}"),
+            _ => text.to_owned(),
+        };
         match (&chat.context, chat.session.started) {
             (Some(context), false) => format!("{context}\n\n---\n\nThe owner now says:\n\n{text}"),
-            _ => text.to_owned(),
+            _ => text,
         }
     };
     write_atomic(&turn.join("prompt.txt"), prompt.as_bytes())?;
@@ -509,6 +519,68 @@ fn prepare_turn(store: &Path, id: &str, text: &str, files: &[Attachment], correc
     chat.updated = now();
     save(store, &chat)?;
     Ok(number)
+}
+
+/// What goes in front of a new message when the turn before it ended without an answer: the owner's messages since
+/// the last answer (the newest three, each up to 20,000 characters), why there was no answer, and the rule check.
+fn unanswered(conversation: &[Message]) -> Option<String> {
+    let since = conversation.iter().rposition(|message| message.role == "model").map_or(0, |at| at + 1);
+    let open = &conversation[since..];
+    let asked: Vec<&Message> = open.iter().filter(|message| message.role == "you" || message.role == "steer").collect();
+    // No note of a stop, a failure or a cut: nothing ended without an answer (a first message, or one being sent).
+    let why = open.iter().rev().find(|message| message.role == "error")?;
+    if asked.is_empty() {
+        return None;
+    }
+    let why = if why.text.starts_with("Stopped by you") { "the owner stopped it" } else { "it failed or was cut off" };
+    let earlier: Vec<String> = asked[asked.len().saturating_sub(3)..]
+        .iter()
+        .map(|message| message.text.chars().take(20_000).collect::<String>())
+        .collect();
+    Some(format!(
+        "[AssCode] Your last turn in this chat ended without an answer ({why}). You may have no record of it. What the \
+         owner had asked then still stands unless the new message says otherwise:\n\n{}\n\n[AssCode] {}\n\n\
+         [AssCode] The owner's new message:\n\n",
+        earlier.join("\n\n"),
+        updates::RULES_FIRST
+    ))
+}
+
+#[test]
+fn a_message_whose_turn_was_stopped_goes_with_the_next_one() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = dir.path();
+    for provider in [Provider::Claude, Provider::OpenAi] {
+        let chat = create(store, provider, None, None)?;
+        let id = &chat.id;
+        // 28 Dec 2026: twenty films were asked for, the turn was stopped after 15 s, and the next message was
+        // answered by a model that had never heard of them.
+        send(store, id, "make me 20 more films")?;
+        stopped(store, id)?;
+        let turn = send(store, id, "try now i added the folder")?;
+        let prompt = fs::read_to_string(dir_of_turn(store, id, turn).join("prompt.txt"))?;
+        assert!(prompt.contains("make me 20 more films") && prompt.contains("the owner stopped it"), "{prompt}");
+        assert!(prompt.contains(updates::RULES_FIRST) && prompt.ends_with("try now i added the folder"));
+        // The owner sees what they typed, not the frame around it.
+        assert_eq!(messages(store, id).last().unwrap().text, "try now i added the folder");
+        // Once answered, nothing is repeated.
+        assert_eq!(work(store, id, turn, |_, _, _, _| Ok("answer".into()))?, 0);
+        let turn = send(store, id, "thanks")?;
+        assert_eq!(fs::read_to_string(dir_of_turn(store, id, turn).join("prompt.txt"))?, "thanks");
+        // A failed turn is no different from a stopped one.
+        note(store, id, "Failed: the provider refused")?;
+        let turn = send(store, id, "again please")?;
+        let prompt = fs::read_to_string(dir_of_turn(store, id, turn).join("prompt.txt"))?;
+        assert!(
+            prompt.contains("thanks") && prompt.contains("it failed or was cut off") && !prompt.contains("20 more")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn dir_of_turn(store: &Path, id: &str, number: u32) -> PathBuf {
+    dir(store, id).unwrap().join("turns").join(number.to_string())
 }
 
 /// A chat that continues a finished job: same provider, model and tools; the job's request and answer are shown
@@ -743,12 +815,16 @@ fn work(
             let (text, files) = attachment::load_snapshot(&file)?;
             let sending = file.with_extension("sending");
             fs::rename(file, &sending)?;
+            finish::owner_wrote(store, id);
             number = prepare_turn(store, id, &text, &files, false)?;
             inflight = Some(sending);
         } else if !updates::pending(&turn).is_empty() {
             number = prepare_turn(store, id, "Respond to the pending owner corrections below.", &[], true)?;
         } else if let Some(next) = review::next(store, id, &turn, &message.text)? {
             number = next;
+        } else if let Some(prompt) = finish::check(store, id, &current)? {
+            // The chat says it is finished, but open items it names remain in the project's BACKLOG.md.
+            number = prepare_turn(store, id, &prompt, &[], false)?;
         } else {
             return finish(0);
         }
@@ -757,13 +833,7 @@ fn work(
 
 /// File changes this chat's tools made that can still be undone.
 pub fn undoable(store: &Path, id: &str) -> usize {
-    turns(store, id)
-        .iter()
-        .map(|(_, turn)| {
-            asscode_mcp::changes::changes(&turn.join("undo"))
-                .map_or(0, |changes| changes.iter().filter(|change| !change.undone).count())
-        })
-        .sum()
+    turns(store, id).iter().map(|(_, turn)| asscode_mcp::changes::pending(&turn.join("undo"))).sum()
 }
 
 pub fn undo(store: &Path, id: &str) -> Result<asscode_mcp::changes::UndoReport> {
@@ -840,7 +910,8 @@ fn automatic_chat_followups() -> Result<()> {
     assert_eq!(queued_count(store, &id)?, 1);
     let next = send(store, &id, "new request")?;
     work(store, &id, next, |job, _, _, _| {
-        assert_eq!(job.prompt, "new request");
+        // "again" got no answer (the provider was at its limit): it goes with the next message.
+        assert!(job.prompt.ends_with("new request") && job.prompt.contains("\n\nagain\n\n"), "{}", job.prompt);
         Ok("answer".into())
     })?;
     assert_eq!(recover_queued(store, &id)?.0, "z".repeat(2100));
@@ -884,6 +955,7 @@ fn cut_off_turns_continue() -> Result<()> {
     assert!(continue_interrupted(store, &id)?.is_none());
     let prompt = fs::read_to_string(path.join("turns").join(next.to_string()).join("prompt.txt"))?;
     assert!(prompt.contains("was cut off") && prompt.contains("build the thing"), "{prompt}");
+    assert!(prompt.contains(updates::RULES_FIRST), "a continuation checks the rules before it carries on");
     let notes: Vec<String> = messages(store, &id).into_iter().map(|message| message.text).collect();
     assert!(notes.iter().any(|text| text.contains("Continuing by itself (1 of 3)")), "{notes:?}");
     assert_eq!(notes.iter().filter(|text| text.contains("[AssCode, automatic]")).count(), 0, "not shown as yours");

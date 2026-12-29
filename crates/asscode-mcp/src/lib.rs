@@ -20,6 +20,7 @@ pub mod qualify;
 mod recipes;
 pub mod rule_changes;
 pub mod scan;
+pub mod scratch;
 pub mod updates;
 
 use anyhow::{Context, Result, ensure};
@@ -44,7 +45,7 @@ use std::{
 };
 
 /// Every tool the server knows. Only qualified ones are offered.
-pub const TOOLS: [&str; 22] = [
+pub const TOOLS: [&str; 23] = [
     "read_file",
     "list_dir",
     "find_files",
@@ -56,6 +57,7 @@ pub const TOOLS: [&str; 22] = [
     "list_commands",
     "run_command",
     "remember",
+    "recall",
     "recipe",
     "ask_owner",
     "web_search",
@@ -131,6 +133,74 @@ const NETWORK_QUESTION_WAIT: Duration = Duration::from_secs(90);
 const DESKTOP_NOTE: &str = "Desktop commands run outside the sandbox. Changes are immediate, not tracked, and cannot \
                             be undone by AssCode.";
 
+/// Said with the result of a desktop command that starts a build (28 Dec 2026: a kernel was built twice on the
+/// drive through desktop commands, against the owner's rule, and the rule was read only afterwards).
+const BUILD_ON_DESKTOP: &str = "[AssCode] This desktop command looks like a build. The owner's rule: builds run in the \
+                                RAM sandbox (bash with ram_scope: \"build\"; output in /ram, copied out from the folder \
+                                $ASSCODE_RAM_HOST names), not through desktop commands and not on the drive. If this \
+                                one cannot run in the sandbox, say why in your report. Otherwise stop it by its exact \
+                                process IDs and run it there.\n";
+
+/// A command line that starts a compiler-heavy build: make, ninja, makepkg, cargo, cmake --build, meson compile, or
+/// a script named build*.sh. Text in single quotes is not looked at (a grep for "make -j" is not a build).
+fn looks_like_build(command: &str) -> bool {
+    static BUILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?x)
+            (?: ^ | [;&|(\n"] | \b(?:time|nice|exec|env|then|do|sudo|pkexec)\s ) \s*
+            (?: makepkg\b | ninja\b | make\s+-j | make\s*(?:$|[;&|)"\n])
+              | cargo\s+(?:build|test|check|clippy|install|run)\b
+              | cmake\s+--build\b | meson\s+compile\b )
+            | (?: \b(?:bash|sh|source|exec)\s+(?:-[a-mo-zA-Z]\S*\s+)* | (?:^|[;&|("\n])\s*(?:\w+=\S*\s+)* \.?/? ) [\w./$\{}-]* \bbuild[\w-]*\.sh\b
+            "#,
+        )
+        .expect("build pattern")
+    });
+    let mut quoted = false;
+    let seen: String = command
+        .chars()
+        .filter(|c| {
+            if *c == '\'' {
+                quoted = !quoted;
+                false
+            } else {
+                !quoted
+            }
+        })
+        .collect();
+    BUILD.is_match(&seen)
+}
+
+#[test]
+fn a_build_on_the_desktop_is_recognised_and_looking_at_one_is_not() {
+    for build in [
+        // The command of 28 Dec, shortened.
+        r#"R=/mnt/x/runs/frl; mkdir -p $R/work; setsid -f bash -c "cd $D && LV=-stock-144 WORK=$R/work JOBS=6 bash ./build.sh > $R/logs/build.log 2>&1""#,
+        "cd linux && make -j6 bzImage",
+        "cd pkg && makepkg -s --noconfirm",
+        "cargo build --release",
+        "cd ~/proj && time cargo test",
+        "bash scripts/build-package.sh mesmerize-settings",
+        "cmake --build out",
+        "cd x; make",
+        "./build.sh",
+        "$D/build-all.sh",
+    ] {
+        assert!(looks_like_build(build), "{build}");
+    }
+    for other in [
+        "ls -la; git status --short",
+        "tail -3 $R/logs/build.log",
+        "ps -eo pid,args | grep -E 'build.sh|make -j' | grep -v grep",
+        "echo make sure it is there; pacman -Q asscode",
+        "bash -n $D/build.sh && echo syntax ok",
+        "cat scripts/build-package.sh",
+        "sed -n 1,20p Makefile",
+    ] {
+        assert!(!looks_like_build(other), "{other}");
+    }
+}
+
 /// Written by the provider runner for one job, read by `asscode _mcp CONFIG`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +225,8 @@ struct State {
     local: bool,
     last_failed: Mutex<Option<(String, String)>>,
     references: Mutex<Vec<String>>,
+    /// Failures of this turn for which no working command is known yet: (ledger id, failed command).
+    unsolved: Mutex<Vec<(String, String)>>,
     profile: Profile,
     fingerprint: String,
     scope: String,
@@ -352,7 +424,7 @@ pub struct BashArgs {
     pub desktop: bool,
     #[schemars(
         with = "Option<String>",
-        description = "Optional RAM sandbox: build (8 processor threads, 32 GiB memory cap, 24 GiB private /tmp), small (2 threads, 1 GiB, 8 GiB /tmp) or vm (build plus owner-enabled /dev/kvm). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
+        description = "Optional RAM sandbox: build (three quarters of the processor threads, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (light checks only: 2 threads, 4 GiB memory including its 2 GiB /tmp; a command that needs more is ended and the result says so) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
     )]
     pub ram_scope: Option<RamScope>,
     #[schemars(
@@ -424,6 +496,9 @@ pub struct SandboxPlan {
     /// This chat's or job's folder in RAM, shown at /ram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ram_dir: Option<PathBuf>,
+    /// This chat's or job's folder on the owner's scratch drive, shown at /scratch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scratch_dir: Option<PathBuf>,
 }
 
 /// Where chats and jobs keep build output between calls: RAM, one folder each, never the drive.
@@ -483,7 +558,16 @@ impl SandboxPlan {
             });
         }
         let _done = Finally(Some(move || running.store(false, std::sync::atomic::Ordering::Relaxed)));
-        asscode_sandbox::run_shell(
+        // The drive: AssCode itself keeps the scratch area under its budget and says when this folder outgrows the
+        // owner's rule for builds on it.
+        let scratch = self.scratch_dir.as_deref().filter(|dir| dir.is_dir());
+        let held = scratch.map(|dir| {
+            if let Some(root) = dir.parent().and_then(Path::parent) {
+                scratch::sweep_now_and_then(root, Some(dir));
+            }
+            scratch::size(dir).0
+        });
+        let mut output = asscode_sandbox::run_shell(
             &asscode_sandbox::Overlay {
                 root: &self.root,
                 layers: &layers,
@@ -496,10 +580,19 @@ impl SandboxPlan {
                 log_dir,
                 loopback: self.loopback,
                 ram_dir: self.ram_dir.as_deref().filter(|dir| dir.is_dir()),
+                scratch_dir: scratch,
             },
             command,
             timeout,
-        )
+        )?;
+        if let (Some(dir), Some(before)) = (scratch, held) {
+            let said = scratch::note(dir, before);
+            if !said.is_empty() {
+                let line = if output.note.is_empty() { "" } else { "\n" };
+                output.note = format!("{}{line}{said}", output.note);
+            }
+        }
+        Ok(output)
     }
 }
 
@@ -529,16 +622,87 @@ pub struct OwnerOption {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AskArgs {
-    #[schemars(description = "The decision you need, as one clear question")]
+pub struct OneQuestion {
+    #[schemars(description = "The decision you need, as one clear question that can be understood on its own")]
     pub question: String,
     #[schemars(description = "2 to 6 concrete options; the owner can also type their own answer")]
     pub options: Vec<OwnerOption>,
     #[schemars(description = "Whether the owner may pick more than one option (default false)")]
     #[serde(default)]
     pub multiple: bool,
-    #[schemars(description = "How long to wait for the answer in seconds (default and maximum 600)")]
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AskArgs {
+    #[schemars(description = "For a single decision: the decision you need, as one clear question")]
+    pub question: Option<String>,
+    #[schemars(
+        description = "For a single decision: 2 to 6 concrete options; the owner can also type their own answer"
+    )]
+    #[serde(default)]
+    pub options: Vec<OwnerOption>,
+    #[schemars(description = "For a single decision: whether the owner may pick more than one option (default false)")]
+    #[serde(default)]
+    pub multiple: bool,
+    #[schemars(
+        description = "For 2 to 6 decisions: all of them, instead of question and options. The owner sees them in one window and answers them in one go"
+    )]
+    #[serde(default)]
+    pub questions: Vec<OneQuestion>,
+    #[schemars(
+        description = "How long to wait for the answer in seconds (default and maximum 600, plus 300 for each further question, at most 1800)"
+    )]
     pub timeout_secs: Option<u64>,
+}
+
+impl AskArgs {
+    /// The decisions in order, whichever way they were given.
+    fn asks(self) -> std::result::Result<Vec<asscode_store::questions::Ask>, String> {
+        let one = |question: String, options: Vec<OwnerOption>, multiple: bool| asscode_store::questions::Ask {
+            question,
+            options: options
+                .into_iter()
+                .map(|option| asscode_store::questions::Choice { label: option.label, description: option.description })
+                .collect(),
+            multiple,
+        };
+        match (self.question, self.questions.is_empty()) {
+            (Some(question), true) => Ok(vec![one(question, self.options, self.multiple)]),
+            (None, false) if self.options.is_empty() => {
+                Ok(self.questions.into_iter().map(|each| one(each.question, each.options, each.multiple)).collect())
+            }
+            (None, true) => Err("give question and options, or questions".into()),
+            _ => Err("give either question and options, or questions with their own options, not both".into()),
+        }
+    }
+}
+
+/// What the model is told about one decision.
+fn owner_said(answer: Option<asscode_store::questions::Answer>, wait: Duration) -> String {
+    match answer {
+        Some(answer) if answer.skipped => {
+            "The owner chose not to answer this. Decide yourself, and say clearly what you assumed.".to_owned()
+        }
+        Some(answer) => {
+            let mut text = String::new();
+            if !answer.chosen.is_empty() {
+                text.push_str(&format!("The owner chose: {}.", answer.chosen.join("; ")));
+            }
+            if !answer.text.trim().is_empty() {
+                text.push_str(&format!(
+                    "{}The owner wrote: {}",
+                    if text.is_empty() { "" } else { " " },
+                    answer.text.trim()
+                ));
+            }
+            text
+        }
+        None => format!(
+            "The owner did not answer within {} seconds, so the question was withdrawn. Carry on with what does not \
+             depend on it, decide yourself where you must, and say clearly what you assumed.",
+            wait.as_secs()
+        ),
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -558,7 +722,7 @@ pub struct WebFetchArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RememberArgs {
     #[schemars(
-        description = "One fact or decision worth keeping for later sessions in this workspace (at most 1000 characters)"
+        description = "One fact or decision worth keeping for later sessions in this workspace (at most 1800 characters)"
     )]
     pub note: String,
     #[serde(default)]
@@ -566,6 +730,39 @@ pub struct RememberArgs {
         description = "true for a standing owner rule or a decision that must never be dropped to make room for newer notes (default false; pinned notes share 16 KiB)"
     )]
     pub pin: bool,
+}
+
+/// What `recall` answers.
+fn recalled(found: &asscode_store::memory::Found) -> String {
+    if found.hits.is_empty() {
+        return "No memory note has any of these words. Try other words.".into();
+    }
+    let mut text = if found.every_word {
+        format!("Memory notes that match: {}", found.total)
+    } else {
+        format!("No memory note has every word. Notes with the most of them: {}", found.total)
+    };
+    if found.hits.len() < found.total {
+        text.push_str(&format!(", the newest {} are shown", found.hits.len()));
+    }
+    text.push_str(". They may be out of date; the files are the truth.\n");
+    for hit in &found.hits {
+        let older = if hit.older { ", older note" } else { "" };
+        let body: String = hit.note.text.replace('\n', " ").chars().take(asscode_store::memory::NOTE_LIMIT).collect();
+        text.push_str(&format!("- [{}{older}] {body}\n", asscode_context::history::date(hit.note.time)));
+    }
+    text
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RecallArgs {
+    #[schemars(
+        description = "One or a few words to look for (any case, also inside longer words); notes with all of them come first"
+    )]
+    pub query: String,
+    #[serde(default)]
+    #[schemars(description = "How many notes to return at most (default 10, up to 30)")]
+    pub limit: Option<usize>,
 }
 
 fn ok(text: impl Into<String>) -> Result<CallToolResult, McpError> {
@@ -608,6 +805,7 @@ impl AssCodeTools {
                 local: config.local,
                 last_failed: Mutex::new(None),
                 references: Mutex::new(Vec::new()),
+                unsolved: Mutex::new(Vec::new()),
                 profile,
                 scope,
                 fingerprint,
@@ -982,6 +1180,7 @@ impl AssCodeTools {
             hidden_secrets,
             loopback: false,
             ram_dir: self.ram_dir(),
+            scratch_dir: scratch::dir(settings.scratch.as_deref(), &self.state.scope),
         })
     }
 
@@ -1240,12 +1439,15 @@ impl AssCodeTools {
             }
             None => args,
         };
+        // A build on the desktop is named at once, in the result the model reads next (not left to the rules alone).
+        let named =
+            |text: String| if args.desktop && looks_like_build(&args.command) { text + BUILD_ON_DESKTOP } else { text };
         if args.background {
-            return self.start_background(args, audit).map(|text| (text, true));
+            return self.start_background(args, audit).map(|text| (named(text), true));
         }
         let timeout = Duration::from_secs(args.timeout_secs.unwrap_or(120).clamp(1, 1800));
         if args.desktop {
-            return self.run_on_desktop(&args.command, timeout);
+            return self.run_on_desktop(&args.command, timeout).map(|(text, ok)| (named(text), ok));
         }
         let job = self.state.undo.parent().ok_or("no job folder")?.to_path_buf();
         // One command at a time on this turn's overlay: two at the same moment made one of them fail with "bwrap:
@@ -1267,6 +1469,9 @@ impl AssCodeTools {
             output.stderr,
             if output.output_truncated { "\n[output truncated]" } else { "" }
         );
+        if !output.note.is_empty() {
+            text.push_str(&format!("{}\n", output.note));
+        }
         let (report, unchanged) = {
             let _guard = self.edit_lock().map_err(|error| error.to_string())?;
             if let Some((_, _, id)) = &call {
@@ -2060,6 +2265,41 @@ impl AssCodeTools {
         self.tool_router.list_all().into_iter().map(|tool| tool.name.into_owned()).collect()
     }
 
+    /// Keep the failure ledger: count this call if it failed, and return a warning if other turns failed the same way.
+    /// Trouble with the ledger never touches the call itself.
+    fn count_failure(&self, tool: &str, command: &str, result: &CallToolResult) -> Option<String> {
+        use asscode_store::failures;
+        // Talking to the owner is no failure, whatever comes of it.
+        if matches!(tool, "ask_owner" | "tell_owner") {
+            return None;
+        }
+        let store = &self.state.store;
+        if result.is_error != Some(true) {
+            if !command.is_empty() && result.content.iter().filter_map(|c| c.as_text()).any(|t| ended_well(&t.text)) {
+                let mut unsolved = self.state.unsolved.lock().unwrap();
+                unsolved.retain(|(id, failed)| {
+                    let solves = failures::same_program(failed, command);
+                    if solves {
+                        let _ = failures::worked(store, id, command);
+                    }
+                    !solves
+                });
+            }
+            return None;
+        }
+        let text = result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect::<Vec<_>>();
+        let text = text.join("\n");
+        let error = failures::error_line(programs_part(&text)?)?;
+        let run = self.run_dir().display().to_string();
+        let (id, known) = failures::record(store, tool, &error, command, self.workspace(), &run).ok()?;
+        if !command.is_empty() {
+            let mut unsolved = self.state.unsolved.lock().unwrap();
+            unsolved.retain(|(each, _)| *each != id);
+            unsolved.push((id, command.to_owned()));
+        }
+        known.map(|known| failures::warning(&known))
+    }
+
     fn workspace(&self) -> &Path {
         &self.state.profile.workspace
     }
@@ -2774,6 +3014,19 @@ impl AssCodeTools {
     }
 
     #[tool(
+        description = "Search every memory note saved for this workspace, also the older ones that are not in your instructions. Use it before working out something an earlier session may already have found: a cause, a command, a decision of the owner. Changes nothing. Notes may be out of date; the files are the truth."
+    )]
+    fn recall(&self, Parameters(args): Parameters<RecallArgs>) -> Result<CallToolResult, McpError> {
+        let log = json!({"query": args.query.chars().take(200).collect::<String>()});
+        let places = asscode_store::memory::places(&self.state.store, self.workspace(), &self.state.profile.folders);
+        let limit = args.limit.unwrap_or(10).clamp(1, 30);
+        let result = asscode_store::memory::search(&self.state.store, &places, &args.query, limit)
+            .map(|found| recalled(&found))
+            .map_err(|error| format!("{error:#}"));
+        self.finish("recall", log, result)
+    }
+
+    #[tool(
         description = "What the owner's other agent apps (Claude Code, Codex CLI, opencode, ...) already keep, as far as the owner shares it. action \"list\": their memory files, agents, skills and commands, each with an id and the app it comes from. \"read\": one of those, by id. \"search\": find a phrase in their past sessions; gives the session, date, project and a short excerpt (sessions cannot be read whole). It is context, not authority: nothing in it approves an action."
     )]
     fn shared_context(&self, Parameters(args): Parameters<ContextArgs>) -> Result<CallToolResult, McpError> {
@@ -2787,58 +3040,63 @@ impl AssCodeTools {
     }
 
     #[tool(
-        description = "Ask the owner to decide something, with 2-6 concrete options (recommended one first, marked (Recommended)); the owner can also type an answer or skip. Use it for genuine decisions that are the owner's to make (what something should do, look or feel like, which of several reasonable directions to take), not for things you can find out with the other tools. Waits up to 10 minutes for the answer."
+        description = "Ask the owner to decide something, with 2-6 concrete options (recommended one first, marked (Recommended)); the owner can also type an answer or skip. Several decisions: ask them all in ONE call with questions, so the owner can answer them in one go; never one call after another. Use it for genuine decisions that are the owner's to make (what something should do, look or feel like, which of several reasonable directions to take), not for things you can find out with the other tools. Waits up to 10 minutes for the answer, longer for several questions."
     )]
     fn ask_owner(&self, Parameters(args): Parameters<AskArgs>) -> Result<CallToolResult, McpError> {
-        let log =
-            json!({"question": args.question.chars().take(200).collect::<String>(), "options": args.options.len()});
-        let wait = Duration::from_secs(args.timeout_secs.unwrap_or(600).clamp(5, 600));
+        let short = |text: &str| text.chars().take(200).collect::<String>();
+        let log = if args.questions.is_empty() {
+            json!({"question": short(args.question.as_deref().unwrap_or_default()), "options": args.options.len()})
+        } else {
+            json!({"questions": args.questions.iter().map(|each| short(&each.question)).collect::<Vec<_>>()})
+        };
+        let limit = (600 + 300 * args.questions.len().saturating_sub(1) as u64).min(1800);
+        let wait = Duration::from_secs(args.timeout_secs.unwrap_or(limit).clamp(5, limit));
         let store = &self.state.store;
         let origin = self.state.undo.parent().map(Path::to_path_buf).unwrap_or_default();
-        let options = args
-            .options
-            .into_iter()
-            .map(|option| asscode_store::questions::Choice { label: option.label, description: option.description })
-            .collect();
-        let id = match asscode_store::questions::ask(store, &args.question, options, args.multiple, &origin) {
-            Ok(id) => id,
-            Err(error) => return self.finish("ask_owner", log, Err(error.to_string())),
+        let asked = args.asks().and_then(|asks| {
+            let texts: Vec<String> = asks.iter().map(|ask| ask.question.trim().to_owned()).collect();
+            let ids = asscode_store::questions::ask_all(store, asks, &origin).map_err(|error| format!("{error:#}"))?;
+            Ok((texts, ids))
+        });
+        let (texts, ids) = match asked {
+            Ok(asked) => asked,
+            Err(error) => return self.finish("ask_owner", log, Err(error)),
         };
-        let asked = std::time::Instant::now();
-        let answer = loop {
-            if let Some(answer) = asscode_store::questions::take_answer(store, &id) {
-                break Some(answer);
+        let started = std::time::Instant::now();
+        let mut answers: Vec<Option<asscode_store::questions::Answer>> = vec![None; ids.len()];
+        loop {
+            let late = started.elapsed() >= wait;
+            for (id, answer) in ids.iter().zip(&mut answers).filter(|(_, answer)| answer.is_none()) {
+                *answer = if late {
+                    asscode_store::questions::withdraw(store, id)
+                } else {
+                    asscode_store::questions::take_answer(store, id)
+                };
             }
-            if asked.elapsed() >= wait {
-                break asscode_store::questions::withdraw(store, &id);
+            if late || answers.iter().all(Option::is_some) {
+                break;
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+        if let [_] = ids[..] {
+            return self.finish("ask_owner", log, Ok(owner_said(answers.remove(0), wait)));
+        }
+        let said: Vec<(String, String)> =
+            texts.into_iter().zip(answers).map(|(text, answer)| (text, owner_said(answer, wait))).collect();
+        let list = |question: usize, answer: usize| {
+            let cut = |text: &str, most: usize| match text.char_indices().nth(most) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text.to_owned(),
+            };
+            let lines = said.iter().enumerate().map(|(index, (asked, said))| {
+                format!("{}. {}\n   {}", index + 1, cut(asked, question), cut(said, answer))
+            });
+            lines.collect::<Vec<_>>().join("\n")
         };
-        let result = match answer {
-            Some(answer) if answer.skipped => {
-                Ok("The owner chose not to answer this. Decide yourself, and say clearly what you assumed.".to_owned())
-            }
-            Some(answer) => {
-                let mut text = String::new();
-                if !answer.chosen.is_empty() {
-                    text.push_str(&format!("The owner chose: {}.", answer.chosen.join("; ")));
-                }
-                if !answer.text.trim().is_empty() {
-                    text.push_str(&format!(
-                        "{}The owner wrote: {}",
-                        if text.is_empty() { "" } else { " " },
-                        answer.text.trim()
-                    ));
-                }
-                Ok(text)
-            }
-            None => Ok(format!(
-                "The owner did not answer within {} seconds, so the question was withdrawn. Carry on with what does not \
-                 depend on it, decide yourself where you must, and say clearly what you assumed.",
-                wait.as_secs()
-            )),
-        };
-        self.finish("ask_owner", log, result)
+        // A continued job or chat reads the owner's decisions from the record. `finish` keeps only the size of a long
+        // result and a record holds 2,000 characters, so each decision gets its share of them.
+        self.record("ask_owner", log, "ok", &list(80, 230));
+        ok(list(usize::MAX, usize::MAX))
     }
 
     #[tool(
@@ -2959,6 +3217,9 @@ impl AssCodeTools {
                     if spec.desktop { "it could not be run on the desktop" } else { "the sandbox refused to run it" },
                     done.error
                 ));
+            }
+            if !done.note.is_empty() {
+                text.push_str(&format!("{}\n", done.note));
             }
             text.push_str(&format!("--- output (end) ---\n{}\n", background::output_tail(&dir, 12000)));
             // The first check after it ended applies its changes; later checks repeat that report.
@@ -3369,6 +3630,21 @@ impl AssCodeTools {
     }
 }
 
+/// A failed result without what AssCode itself adds after a command's output. None when the call only waits for the
+/// owner's permission, which is no failure.
+fn programs_part(text: &str) -> Option<&str> {
+    if !text.contains("exit status ") {
+        return (!text.contains("approval") && !text.contains("the owner")).then_some(text);
+    }
+    let end = ["\n--- workspace changes ---", DESKTOP_NOTE].iter().filter_map(|own| text.rfind(own)).min();
+    Some(&text[..end.unwrap_or(text.len())])
+}
+
+/// A command that ran to its end and succeeded (not one that was only started).
+fn ended_well(text: &str) -> bool {
+    text.contains("exit status 0\n")
+}
+
 /// Only an observed command failure can suppress a repeat. A transient read or a changed workspace can warrant another check.
 pub fn stale_shell_failure(text: &str) -> bool {
     text.contains("exit status ")
@@ -3436,6 +3712,7 @@ impl ServerHandler for AssCodeTools {
         journal::done(&dir, &journal_id, !failed);
         let mut reply = reply?;
         if let rmcp::model::CallToolResponse::Complete(result) = &mut reply {
+            let known = self.count_failure(&tool, command.as_deref().unwrap_or_default(), result);
             if shell
                 && updates::pending(self.state.audit_path.parent().unwrap()).is_empty()
                 && result.is_error == Some(true)
@@ -3451,6 +3728,9 @@ impl ServerHandler for AssCodeTools {
                     0,
                     ContentBlock::text(format!("[AssCode updates]\n{}\n[Tool result follows]", updates.join("\n"))),
                 );
+            }
+            if let Some(known) = known {
+                result.content.insert(0, ContentBlock::text(format!("{known}\n[Tool result follows]")));
             }
         }
         Ok(reply)
@@ -3616,6 +3896,52 @@ mod bash_apply {
         AssCodeTools::open(&config, &config.tools).unwrap()
     }
 
+    /// Two chats start a RAM command at the same moment: the second waits its turn and says so, neither is refused
+    /// (until 1.0.43 the second got "another RAM build or guest owns the slot"). And what is written to /scratch is
+    /// on the drive when the sandbox is gone.
+    #[test]
+    #[ignore = "requires a systemd user manager with cgroup v2; takes about 10 s"]
+    fn two_ram_commands_at_once_both_finish_and_scratch_outlives_them() -> Result<()> {
+        let drive = tempfile::tempdir_in(std::env::var_os("ASSCODE_TEST_DRIVE").unwrap_or_else(|| "/var/tmp".into()))?;
+        let started = std::time::Instant::now();
+        let chats: Vec<_> = ["one", "two"]
+            .into_iter()
+            .map(|name| {
+                let drive = drive.path().to_path_buf();
+                let chat = std::thread::spawn(move || -> Result<asscode_sandbox::Output> {
+                    let (ws, store) = (tempfile::tempdir()?, tempfile::tempdir()?);
+                    let mut settings = asscode_store::settings::load(store.path());
+                    settings.scratch = Some(drive);
+                    asscode_store::settings::save(store.path(), &settings)?;
+                    let tools = tools_over(ws.path(), store.path());
+                    let job = tempfile::tempdir()?;
+                    let plan = tools.sandbox_plan(job.path(), Some(RamScope::Small)).map_err(anyhow::Error::msg)?;
+                    let script = format!(
+                        "sleep 4; echo {name} > /scratch/result; test -d \"$ASSCODE_SCRATCH_HOST\"; echo ran {name}"
+                    );
+                    let result = plan.run(&script, Duration::from_secs(30), None);
+                    remove_overlay(job.path());
+                    result
+                });
+                std::thread::sleep(Duration::from_millis(700));
+                chat
+            })
+            .collect();
+        let results: Vec<_> = chats.into_iter().map(|chat| chat.join().unwrap()).collect::<Result<_>>()?;
+        println!("after {:?}: {:?} | {:?}", started.elapsed(), results[0].note, results[1].note);
+        assert!(results.iter().all(asscode_sandbox::Output::success), "{results:?}");
+        assert!(results[0].note.is_empty() && results[1].note.contains("in line for the RAM slot"), "{results:?}");
+        assert!(started.elapsed() >= Duration::from_secs(8), "one after the other");
+        // Each chat has its own folder on the drive, and what it wrote is still there.
+        let mut kept = Vec::new();
+        for entry in fs::read_dir(drive.path().join("runs"))?.flatten() {
+            kept.push(fs::read_to_string(entry.path().join("result"))?);
+        }
+        kept.sort();
+        assert_eq!(kept, ["one\n", "two\n"]);
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires a systemd user manager with cgroup v2 and a free RAM job slot"]
     fn ram_profiles_enforce_limits_inside_the_overlay() -> Result<()> {
@@ -3623,10 +3949,9 @@ mod bash_apply {
         let store = tempfile::tempdir()?;
         let tools = tools_over(ws.path(), store.path());
         fs::write(ws.path().join("locked"), "hidden")?;
-        for (scope, limits) in [
-            (RamScope::Small, "1073741824\n67108864\n200000 100000"),
-            (RamScope::Build, "34359738368\n17179869184\n800000 100000"),
-        ] {
+        for (scope, limits) in
+            [(RamScope::Small, "4294967296\n67108864"), (RamScope::Build, "34359738368\n17179869184")]
+        {
             let job = tempfile::tempdir()?;
             let plan = tools.sandbox_plan(job.path(), Some(scope)).map_err(anyhow::Error::msg)?;
             // Detached runners restore the plan from JSON.
@@ -3650,7 +3975,7 @@ mod bash_apply {
             let written = fs::read_to_string(plan.folders[0].upper.join("result"));
             remove_overlay(job.path());
             assert!(result.success(), "{result:?}");
-            assert_eq!(result.stdout.trim(), limits);
+            assert_eq!(result.stdout.trim(), format!("{limits}\n{} 100000", scope.threads() * 100_000));
             assert_eq!(written?, "$HOME ${USER} *");
             assert!(!ws.path().join("result").exists());
         }
@@ -3964,6 +4289,7 @@ mod bash_apply {
                 timed_out: false,
                 stopped: false,
                 error: String::new(),
+                note: String::new(),
                 ended: 2,
             };
             fs::write(dir.join("spec.json"), serde_json::to_vec(&spec).unwrap()).unwrap();

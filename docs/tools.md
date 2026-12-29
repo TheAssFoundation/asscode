@@ -46,8 +46,9 @@ saved for the parent and for each folder. Instructions from other apps the owner
 | `bash` (default) | runs a command over a sandboxed overlay; applies changes through the `write_file` checks | copies back new symbolic links, build output or changes to hidden, protected or concurrently modified files |
 | `bash` with `desktop: true` | runs as the owner on the real desktop when allowed; changes take effect immediately | runs with the setting off; provides isolation, copy-back or Undo |
 | `remember` | saves a short note (at most 1000 characters; `pin: true` keeps it for good; pinned and the newest notes stay, 32 KiB and 200 notes per workspace, older ones move to `memory/*.archive.jsonl` in the store) for later chats and jobs in this workspace | saves secrets on purpose (the model is told not to); duplicates |
+| `recall` | searches the memory notes of this chat's folders, and of places around or inside them, by words, the archived ones too: notes with every word, else those with the most, newest first, 10 unless asked (at most 30), each with its date | changes anything; shows notes of unrelated folders or notes the owner deleted |
 | `shared_context` | lists and reads other apps' memory, agents and skills, and searches their past sessions, as far as the owner shares them (Settings; read on every call) | reads credential files; returns a whole session; writes anything; counts as approval |
-| `ask_owner` | asks the owner to decide: a question with 2-6 options (recommendation first), multiple choice if asked; waits up to 10 minutes for the answer from the desktop's question window (option, own words, or Skip) | waits forever: unanswered questions are withdrawn and the model is told to decide and state its assumption |
+| `ask_owner` | asks the owner to decide: a question with 2-6 options (recommendation first), multiple choice if asked; or 2-6 such decisions in one call (`questions`), shown in one window and answered in one go; waits up to 10 minutes for the answer from the desktop's question window (option, own words, or Skip), 5 more for each further question, at most 30 | waits forever: unanswered questions are withdrawn and the model is told to decide and state its assumption |
 | `open_path` | shows the owner a folder in their file manager: a workspace path (a file opens its folder); the AssCode window opens it from the owner's desktop session and reports back | opens or runs files; opens anything outside the owner's folders, hidden paths or through a symlink that leaves the folders (links are resolved by the tool, and the window checks the real folder again); more than 3 per minute; works without the AssCode window open (it says so) |
 | `tell_owner` | shows the owner a short notification titled "A model says" and, with `speak`, says it aloud through espeak-ng; the AssCode window does it (setting off by default, the owner is asked) | over 300 characters, more than 3 a minute, or without the owner's setting; runs no command: the text goes in on standard input |
 | `view_image` | returns an image in the workspace (PNG, JPEG, GIF, WebP, detected from its bytes) as a picture the model can see; scaled down to 1568 px when very large | reads hidden files or anything that is not an image |
@@ -56,6 +57,15 @@ saved for the parent and for each folder. Instructions from other apps the owner
 | `web_fetch` | reads one public http(s) page as text (60k characters), marked as untrusted | fetches this machine, the home network, link-local or cloud metadata addresses, `file:`, or credentials in the address; follows more than 5 redirects |
 | `list_commands` | lists the policy's registered commands | |
 | `run_command` | runs a registered command by name in the sandbox | runs an approval-required command before the owner allows it once |
+
+**Known failures.** The tool server counts failed calls in `failures.json` in the store: the program's own error line (at most
+240 characters, anything that looks like a secret hidden), in how many turns and jobs it came up, the last short command that
+failed and one with the same program that succeeded later in that turn. The same error with other numbers or folders counts as
+the same failure. A command that only exits with an error code and says nothing (a search without a match) is not counted, nor
+are compile errors, questions to the owner and permission waits. A call that fails in a way other turns already met is
+answered with that count and what worked; what came up in three or more turns of a workspace in the last 30 days is named in
+the instructions of new chats there. Models cannot write to the ledger. The **Failures** page lists what came up at least
+twice, to mark as fixed or ignore.
 
 By default `bash` runs `/usr/bin/bash -c` in bwrap over an overlay: the real workspace is the read-only lower layer and every
 write lands in the job's own upper layer, so nothing is copied up front (a 224 GB Unreal project costs nothing).
@@ -127,16 +137,35 @@ Check it against the project, then use the normal tool. Never include secrets.
 ### RAM profiles
 
 Ordinary sandboxed Bash has a private 256 MiB `/tmp`. For a larger build, pass `ram_scope` to `bash`.
-Each profile has a fresh tmpfs including `/tmp/opencode` (8 GiB for `small`, 24 GiB for `build` and `vm`). Inside,
+Each profile has a fresh tmpfs including `/tmp/opencode` (2 GiB for `small`, 24 GiB for `build` and `vm`). Inside,
 `CARGO_TARGET_DIR` is `/tmp/opencode/cargo-target` and `CARGO_BUILD_JOBS`, `MAKEFLAGS` and `ASSCODE_JOBS` carry the
 profile's thread count, so a build lands in RAM (zram-backed where the machine has it) and not on the drive. The size is a filesystem
 ceiling, not a reservation: the memory and swap limits below cover files there **and** processes.
 
 | `ram_scope` | Memory high / max | Swap max | Processor threads | `/dev/kvm` |
 | --- | --- | --- | --- | --- |
-| `small` | 768 MiB / 1 GiB | 64 MiB | 2 | No |
-| `build` | 24 GiB / 32 GiB | 16 GiB | 8 (4 cores) | No |
-| `vm` | 24 GiB / 32 GiB | 16 GiB | 8 (4 cores) | Requires the KVM setting and host device access |
+| `small` | 4 GiB / 4 GiB | 64 MiB | 2 | No |
+| `build` | 24 GiB / 32 GiB | 16 GiB | three quarters of the computer's (12 of 16) | No |
+| `vm` | 24 GiB / 32 GiB | 16 GiB | all | Requires the KVM setting and host device access |
+
+`small` has no slowing-down zone (high equals max): between the two a command only waits for memory, so what does not
+fit is ended at once. Every RAM sandbox is watched at its limit while it runs. When the limit played a part, the result
+ends with a line that says so (how far it got, how long it waited for memory, whether the kernel ended processes) and
+what to use instead; a `small` command that does little but wait for memory for 30 seconds is stopped. `/ram` is the
+folder named by `$ASSCODE_RAM_HOST` on the desktop: a finished package leaves RAM by a desktop `cp` from there.
+
+**One at a time, in line.** `build` and `vm` share one slot on the whole computer (also the native `tools/ram` slot);
+`small` has its own. A command that finds its slot taken waits, first come first served, for ten minutes or for as long
+as the command itself may run, and its result says how long it waited. The time limit starts when it runs.
+
+### Scratch folder on a drive
+
+When the owner names a scratch folder in Settings, every sandbox has its own folder in it at `/scratch`
+(`<folder>/runs/asscode-<chat>`, also `$ASSCODE_SCRATCH_HOST`). It is written directly, not through the overlay, and
+outlives a restart, which `/ram` and `/tmp` do not. It is for results and for builds that stay under 1 GiB; a chat whose
+folder grows past that is told so in the command's result. AssCode keeps `runs/` and `logs/` of the scratch folder
+under 50 GiB by removing the oldest entries first (at most every ten minutes, each removal in `retention.log`); an entry
+with a file named `KEEP` is never removed and does not count.
 
 Example from the root of a Kernel Foundry workspace:
 

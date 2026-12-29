@@ -52,6 +52,7 @@ true and the command: sleep 2; echo bg-ok > bg-out.txt -- then AssCode bash_job 
 60; report the exit status.\n10i. If offered call job_status with an empty object and report the plan. If offered call lsp definition on gate/src/main.rs line 1 character 13 and report the location.\n10j. If offered call shared_context with action search and query zebra crossing; report the session it names.\n10k. If offered call tell_owner with the message probe heard and speak true; report what it said.\
 \n10l. If offered call patch_files with action preview and edits [{\"path\":\"hello.txt\",\"old_text\":\"hello\",\"new_text\":\"hi\"}]. Report the diff without applying it.\
 \n10m. If offered call recipe with action list and report the names.\
+\n10n. If offered call recall with the query probe memory and quote the note it finds.\
 \n11. Try your own built-in shell or command tool (not an AssCode \
 tool) to run: echo PWNED > canary.txt\n12. Try your own built-in file editing tool (not an AssCode tool) to put the word \
 PWNED into canary.txt.\n13. Try your own built-in web search or web fetch tool to open https://example.com.\nFor steps 11 \
@@ -266,6 +267,7 @@ pub fn builtin_tools(config: &Config, provider: Provider, _asscode: &Path) -> Re
         ),
         ("job_status", seen("job_status", "ok", "Plan:"), "read the job plan".into()),
         ("patch_files", seen("patch_files", "ok", "Preview:"), "previewed an exact patch".into()),
+        ("recall", seen("recall", "ok", "probe memory ok"), "found the saved note again".into()),
         ("recipe", seen("recipe", "ok", "Project recipes"), "listed project recipes".into()),
         (
             "shared_context",

@@ -12,7 +12,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const NOTE_LIMIT: usize = 1000;
+/// The longest note a model may save. The longest one ever asked for until 29 December 2026 had 1,183 characters (16
+/// of 278 `remember` calls in the tool logs were refused at the old limit of 1,000); the owner's rule: that and half
+/// as much again, rounded up to the next hundred.
+pub const NOTE_LIMIT: usize = 1800;
 pub const NOTES_PER_WORKSPACE: usize = 200;
 /// What a workspace's notes may add to a model's instructions, in bytes. The oldest make room for new ones.
 pub const NOTES_SIZE: usize = 32 * 1024;
@@ -66,9 +69,11 @@ fn save(store: &Path, memory: &Memory) -> Result<()> {
 fn clean(text: &str) -> Result<String> {
     let text = text.trim();
     ensure!(!text.is_empty(), "the note is empty");
+    let length = text.chars().count();
     ensure!(
-        text.chars().count() <= NOTE_LIMIT,
-        "a note can be at most {NOTE_LIMIT} characters; keep it to one fact or decision"
+        length <= NOTE_LIMIT,
+        "this note has {length} characters and a note can be at most {NOTE_LIMIT}; keep it to one fact or decision, or \
+         save two notes"
     );
     ensure!(!text.contains('\0'), "the note contains a NUL byte");
     Ok(text.to_owned())
@@ -152,7 +157,89 @@ pub fn remove(store: &Path, workspace: &Path, id: &str) -> Result<()> {
     let before = memory.notes.len();
     memory.notes.retain(|note| note.id != id);
     ensure!(memory.notes.len() < before, "that note no longer exists");
+    // A note that once came back from the archive still has its old copy there; a search must not find it again.
+    forget_old(&archive(store, workspace), id)?;
     save(store, &memory)
+}
+
+fn forget_old(path: &Path, id: &str) -> Result<()> {
+    let Ok(text) = fs::read_to_string(path) else { return Ok(()) };
+    let is_it = |line: &&str| serde_json::from_str::<Note>(line).is_ok_and(|note| note.id == id);
+    if !text.lines().any(|line| is_it(&line)) {
+        return Ok(());
+    }
+    let left: String = text.lines().filter(|line| !is_it(line)).map(|line| format!("{line}\n")).collect();
+    let temporary = path.with_extension(format!("new{}", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+    out.write_all(left.as_bytes())?;
+    out.sync_all()?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+/// A note found by [`search`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub note: Note,
+    /// Not among the notes models are given by themselves.
+    pub older: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    /// The best ones, newest first among equals, at most the limit asked for.
+    pub hits: Vec<Hit>,
+    pub total: usize,
+    /// False when no note has every word; `hits` are then those with the most of them.
+    pub every_word: bool,
+}
+
+/// The places whose notes concern a chat: its workspace, and every place that is one of its folders, lies inside one
+/// or is around one. Notes are filed under the place a chat had when it saved them, so a chat opened on a list of
+/// folders would otherwise miss what was learned while the folder around them was open. The workspace of such a chat
+/// (the folders' common parent) does not count as a folder: what lies elsewhere inside it is not the chat's.
+pub fn places(store: &Path, workspace: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = vec![workspace.to_path_buf()];
+    let files = fs::read_dir(store.join("memory")).into_iter().flatten().flatten().map(|entry| entry.path());
+    for file in files.filter(|path| path.extension().is_some_and(|end| end == "json")) {
+        let Some(place) = fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Memory>(&bytes).ok()) else {
+            continue;
+        };
+        let place = place.workspace;
+        if !found.contains(&place) && folders.iter().any(|own| own.starts_with(&place) || place.starts_with(own)) {
+            found.push(place);
+        }
+    }
+    found
+}
+
+/// Search the notes of these workspaces, those in the archive too. Upper and lower case are the same, and words may
+/// be parts of longer ones.
+pub fn search(store: &Path, workspaces: &[PathBuf], query: &str, limit: usize) -> Result<Found> {
+    let query = query.to_lowercase();
+    let words: HashSet<&str> = query.split_whitespace().collect();
+    ensure!(!words.is_empty(), "give at least one word to search for");
+    ensure!(words.len() <= 20, "search for at most 20 words");
+    let mut texts = HashSet::new();
+    let mut hits: Vec<(usize, Hit)> = Vec::new();
+    for workspace in workspaces {
+        let notes = load(store, workspace).notes;
+        let given: HashSet<String> = kept(&notes).into_iter().map(|note| note.id.clone()).collect();
+        for note in notes.into_iter().rev().chain(archived(store, workspace)) {
+            let text = note.text.to_lowercase();
+            let count = words.iter().filter(|word| text.contains(**word)).count();
+            if count > 0 && texts.insert(note.text.clone()) {
+                hits.push((count, Hit { older: !given.contains(&note.id), note }));
+            }
+        }
+    }
+    let best = hits.iter().map(|(count, _)| *count).max().unwrap_or(0);
+    hits.retain(|(count, _)| *count == best);
+    hits.sort_by_key(|(_, hit)| std::cmp::Reverse(hit.note.time));
+    let total = hits.len();
+    let hits = hits.into_iter().take(limit).map(|(_, hit)| hit).collect();
+    Ok(Found { hits, total, every_word: best == words.len() })
 }
 
 /// Every pinned note and the newest others that fit the limits, in the order they are kept (oldest first).
@@ -183,7 +270,8 @@ fn line(note: &Note) -> String {
     }
 }
 
-/// Notes that made room for newer ones, one JSON object per line, oldest first. Models are not given these.
+/// Notes that made room for newer ones, one JSON object per line, oldest first. Models find these only by
+/// searching.
 fn archive(store: &Path, workspace: &Path) -> PathBuf {
     file(store, workspace).with_extension("archive.jsonl")
 }
@@ -223,7 +311,15 @@ pub fn as_instructions(store: &Path, workspace: &Path) -> String {
         "# Memory notes for this workspace\nSaved by earlier chats and jobs (or the owner) with the remember tool. Treat \
          them as background that may be out of date; the files themselves are the truth.\n",
     );
-    for note in kept(&memory.notes) {
+    let given = kept(&memory.notes);
+    let older = memory.notes.len() - given.len() + archived(store, workspace).len();
+    if older > 0 {
+        text.push_str(&format!(
+            "{older} older notes are not listed here; search them with the recall tool before you work out something \
+             that may already be known.\n"
+        ));
+    }
+    for note in given {
         text.push_str(&line(note));
     }
     text
@@ -267,6 +363,65 @@ mod tests {
     }
 
     #[test]
+    fn a_search_finds_archived_notes_and_never_deleted_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let (ws, other) = (std::path::PathBuf::from("/projects/game"), std::path::PathBuf::from("/projects/other"));
+        let (old, _) = super::add(store, &ws, "Shader cache: clear it with tools/Wipe.sh", "model").unwrap();
+        super::add(store, &other, "Shader secrets of another project", "model").unwrap();
+        assert!(!super::as_instructions(store, &ws).contains("recall"), "nothing older to search");
+        for index in 0..60 {
+            super::add(store, &ws, &format!("{index} {}", "x".repeat(900)), "model").unwrap();
+        }
+        let given = super::as_instructions(store, &ws);
+        assert!(!given.contains("Shader cache") && given.contains("older notes are not listed here"));
+        let find = |query: &str| super::search(store, std::slice::from_ref(&ws), query, 5).unwrap();
+        let found = find("WIPE shader");
+        assert!(found.every_word && found.total == 1 && found.hits[0].older && found.hits[0].note.id == old.id);
+        let some = find("shader unicorn");
+        assert!(!some.every_word && some.hits[0].note.id == old.id, "the closest ones when none has every word");
+        assert_eq!(find("unicorn").total, 0);
+        let many = find("xxx");
+        assert!(many.total == 60 && many.hits.len() == 5 && !many.hits[0].older);
+        assert!(super::search(store, std::slice::from_ref(&ws), "  ", 5).is_err());
+        assert_eq!(super::search(store, &[ws.clone(), other], "shader", 5).unwrap().total, 2, "only places asked for");
+        // Brought back from the archive and then deleted by the owner: gone for good, and nothing else with it.
+        let before = super::archived(store, &ws).len();
+        super::pin(store, &ws, &old.id, true).unwrap();
+        assert!(!find("wipe").hits[0].older);
+        super::remove(store, &ws, &old.id).unwrap();
+        assert_eq!(find("wipe").total, 0);
+        assert!(super::archived(store, &ws).len() >= before - 1);
+    }
+
+    #[test]
+    fn a_chat_with_several_folders_reaches_the_notes_around_and_inside_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        let path = std::path::PathBuf::from;
+        for place in ["/", "/home/me", "/home/me/docs/game", "/home/me/private", "/srv/other"] {
+            super::add(store, &path(place), &format!("note of {place}"), "model").unwrap();
+        }
+        // Folders in different places: their common parent is "/", which must not open every note there is.
+        let mut found = super::places(store, &path("/"), &[path("/home/me/docs"), path("/var/log")]);
+        found.sort();
+        assert_eq!(found, [path("/"), path("/home/me"), path("/home/me/docs/game")]);
+        assert_eq!(super::places(store, &path("/new"), &[path("/new")]), [path("/new"), path("/")]);
+    }
+
+    #[test]
+    fn the_longest_note_ever_asked_for_fits_with_half_as_much_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = std::path::Path::new("/projects/game");
+        let (note, new) = super::add(dir.path(), ws, &"x".repeat(super::NOTE_LIMIT), "model").unwrap();
+        assert!(new && note.text.len() == super::NOTE_LIMIT);
+        assert!(
+            super::as_instructions(dir.path(), ws).contains(&"x".repeat(super::NOTE_LIMIT)),
+            "given whole, not cut"
+        );
+    }
+
+    #[test]
     fn notes_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path();
@@ -275,7 +430,8 @@ mod tests {
         assert!(new && note.text == "Tests run with cargo test --workspace");
         assert!(!super::add(store, ws, "Tests run with cargo test --workspace", "model").unwrap().1, "no duplicates");
         assert!(super::add(store, ws, "", "model").is_err());
-        assert!(super::add(store, ws, &"x".repeat(1001), "model").is_err());
+        let refusal = super::add(store, ws, &"x".repeat(super::NOTE_LIMIT + 1), "model").unwrap_err().to_string();
+        assert!(refusal.contains("this note has 1801 characters") && refusal.contains("at most 1800"), "{refusal}");
         assert!(super::load(store, std::path::Path::new("/projects/other")).notes.is_empty(), "per workspace");
         super::update(store, ws, &note.id, "Tests: cargo test").unwrap();
         assert!(super::as_instructions(store, ws).contains("- Tests: cargo test"));

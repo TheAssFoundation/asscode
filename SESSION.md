@@ -1,5 +1,107 @@
 # Session
 
+## 2026-12-29 · 1.0.47-1: a note may have 1,800 characters and a refusal says the length (AC-49); built, not installed
+
+**Stage:** committed on `bundled-decisions`, not pushed. 1.0.46-1 was installed by the owner on 29 Dec (AC-47 seen live the same day: after the computer's restart of 09:44 the kernel-foundry chat was told of its two cut-off jobs with the first tool result). **Next:** the owner runs `bash ~/Documents/asscode/dist/note-limit/install.sh`.
+
+## 2026-12-29 · 1.0.46-1: the status words in a moving bar (AC-46), cut-off background jobs are told (AC-47); built, not installed
+
+**Stage:** committed on `bundled-decisions`, package built in the RAM sandbox (`dist/asscode-1.0.46-1-x86_64.pkg.tar.zst`), not installed, not pushed. Done from the kernel-foundry chat on the owner's word there; the handoff rows AC-43 to AC-45 of the other chat are untouched.
+
+**Done:** `chat_ui.rs`: the hint beside Send lies in an overlay under a drawn bar that moves while the chat on show is working. `updates.rs`: a background job without result and without runner is told once to its chat. Release notes `packaging/release-notes/v1.0.46-1.md`.
+
+**Checked:** window tests `status_bar`, `long_chat_stays_cheap`, `skip_to_end` on an invisible display (`dist/status-bar/test.sh`), Clippy, fmt, workspace tests with `--no-fail-fast`: all pass except AC-48 (a test that needs `target/debug` in the source tree). **Not checked:** the real window on the owner's screen; AC-47 in a real chat after a restart.
+
+**Next:** the owner runs `bash ~/Documents/asscode/dist/status-bar/install.sh`, reopens AssCode, looks at the bar. Evidence: `dist/status-bar/review.html`.
+
+## 2026-12-28 · Handoff part 1: finish check (AC-42), committed dced71c, not pushed, not installed
+
+**Stage:** built and unit-tested; not installed. The owner tries it next and says "go" before handoff part 2 (helpers, AC-43) starts.
+
+**Done:** `crates/asscode-core/src/finish.rs`: when a chat with nothing queued says it is finished, the project's BACKLOG.md (found in the chat's policy folders) is read. Open rows (Pending, In Progress, Blocked, Implemented but Unverified) whose id the chat's own messages name send the model back, up to 3 times in a row; then a question to the owner. Hook in `chat.rs` `work`; the count resets when the owner writes. Tests: 4 in `finish::tests`, incl. a real chat in a real store.
+
+**Not verified:** a live chat on the installed program; Stop on a real worker; the asscode-mcp bwrap tests and asscode-providers loopback-bind tests (they fail in this sandbox: nested namespaces and bind EPERM). The owner's answer to the question is not acted on.
+
+**Next:** owner installs and tries it (AC-42 evidence in BACKLOG.md); then AC-43 (helpers) on the owner's "go".
+
+## 2026-12-28 · 1.0.44-1: RAM sandboxes wait in line, /scratch on a drive (AC-40, AC-41)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.44-1. 1.0.43-1 is installed (the owner installed it before 13:40).
+
+**Done:** `ram.rs` `take_slot` (tickets beside the lock, first come first served, ten minutes or the command's own limit; `small` has its own lock file); the result says how long a command waited. `asscode-mcp/src/scratch.rs`: `/scratch` = `<scratch folder>/runs/asscode-<chat>`, sweep to 50 GiB (KEEP stays, does not count), notice past 1 GiB; `settings.scratch` and its box on the Settings page; instructions text. Owner's decisions (asked 28 Dec): results plus builds under 1 GiB; say so and let first-in-first-out clean; delete the 23 GB kernel tree, KEEP stays and may grow.
+
+**On the owner's drive:** `AgentScratch/runs/frl-stock-7.4-20261228/work` removed (23 GB, noted in `retention.log`); `fifo.py` and `README.md` there now say 50 GiB with KEEP not counted. 43 GB kept, 0.38 GiB rewritable.
+
+**Checked:** Clippy, workspace tests, live on real sandboxes (`two_ram_commands_at_once_both_finish_and_scratch_outlives_them`: second waited 3 s, both finished, both files on the drive), the Settings window test with a picture (`dist/scratch-queue/`). **Not checked:** in a real chat on the installed program; a build held up by another chat's build for minutes; the sweep on the real scratch folder (nothing is over 50 GiB).
+
+**Next:** owner installs (`bash ~/Documents/asscode/dist/scratch-queue/install.sh`), names the scratch folder in Settings, then the live checks of AC-36 to AC-41; finish check (AC-11).
+
+## 2026-12-28 · 1.0.43-1: sandbox memory limit, stopped turns, rule check at every way in (AC-36 to AC-39)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.43-1.
+
+**Why:** on 28 Dec another project (Anvil) sat at one worker for half an hour. A render ran in `ram_scope: small`, waited at its memory limit for 15 minutes and raised the machine-wide stall figure. The same morning a chat's first turn was stopped and the next message was answered without the request, and a continued turn built a kernel on the drive through desktop commands, twice, because nothing said how a RAM build's result reaches the drive.
+
+**Done:** `asscode-sandbox/src/memory.rs` (watch, note, stop), small scope 4 GiB with no waiting zone and a 2 GiB /tmp, `note` in the bash and bash_job results; `chat.rs` `unanswered` (what was asked goes with the next message); `updates::RULES_FIRST` in the continuation, after a stop, in a job tried again and with a mid-turn correction (not for local models: no room in their prompt); `looks_like_build` names a build on the desktop; `$ASSCODE_RAM_HOST`.
+
+**Checked:** Clippy, workspace tests, and live on scopes of its own (`memory::live_a_scope_at_its_limit_is_seen_from_outside`, run with `-- --ignored`): 5 GiB wanted in 4 = ended by the kernel after 0.7 s and named; a job that only waits = stopped after 30 s and named. Logs in `dist/ingress/`. **Not checked:** in a real chat on the installed program; the ignored test `ram_profiles_enforce_limits_inside_the_overlay` (the RAM slot was held by another chat's render all morning).
+
+**Learned:** never write `open(f,'w').write(g(open(f).read()))` in a helper script: the file is emptied before it is read. The one RAM slot for the whole computer is the next thing in the way: a six-hour render in one chat refuses every other chat's RAM sandbox.
+
+**Next:** owner installs (`bash ~/Documents/asscode/dist/ingress/install.sh`), then the live checks named in BACKLOG AC-36 to AC-39; then the queue for the RAM slot (proposal in `dist/ingress/review.html`), finish check (AC-11).
+
+## 2026-12-28 · 1.0.42-1: failure ledger (AC-10), recall across folders (AC-35)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.42-1.
+
+**Done:** `failures.rs` (store), counted in `call_tool` of asscode-mcp, warning in the failed result, repeat offenders in the instructions, Failures page. `memory::places`: the owner's chat on a list of folders found no meter notes, as they are filed under `/home/gamer`.
+
+**Checked:** Clippy, workspace tests, 234 tool checks, window test with picture, live with Claude Haiku (`dist/failures/`). The error finder was tried on 374 real failed results from past sessions; that showed AssCode's own desktop note being counted as an error (fixed). **Not checked:** local models.
+
+**Learned:** `asscode qualify` from `target/debug` replaces the installed program's record; set a private XDG_DATA_HOME.
+
+**Next:** finish check (AC-11), read-only helpers, hidden browser.
+
+## 2026-12-28 · 1.0.41-1: models search all memory notes (AC-35)
+
+**Stage:** committed locally on `bundled-decisions`, not pushed; installed only if `pacman -Q asscode` says 1.0.41-1.
+
+**Done:** `recall` tool (`memory::search` in asscode-store, tool in asscode-mcp, also offered to local models); the instructions name the number of older notes; deleting a note removes its archived copy.
+
+**Checked:** Clippy, workspace tests, `qualify --tools-only`, and live with Claude Haiku on this build: asked about an old crash, it used `recall` by itself and answered from an archived note (`dist/memory-search/live.log`). The live pizza test of 1.0.40-1 also passed: three decisions in one window. **Not checked:** `recall` with a local model.
+
+**Learned:** live tests use the `asscode` on PATH, so a new tool is not offered until `target/debug` comes first (see the top of `chat_live.rs`).
+
+**Next:** failure ledger (AC-10), finish check (AC-11), read-only helpers, hidden browser.
+
+## 2026-12-28 · 1.0.40-1: several decisions in one window (AC-34)
+
+**Stage:** committed locally on `bundled-decisions` (on top of 1.0.39-1), not pushed; installed only if `pacman -Q asscode` says 1.0.40-1.
+
+**Done:** `ask_owner` takes `questions` (2 to 6); records share a `group` (`asscode-store/src/questions.rs`), one window and one notification, answers handed over together. Release notes v1.0.40-1.
+
+**Checked:** Clippy, workspace tests, `qualify --tools-only`, window test `decisions_together` on an invisible display (`dist/bundled-decisions/`). **Not checked:** a real model choosing to bundle its questions by itself.
+
+**Next (owner's order, 28 Dec):** search of archived memory notes; failure ledger that warns chats and shows the owner (AC-10); finish check, sent back at most 3 times, then ask (AC-11); up to 3 read-only helpers; AssCode's own hidden browser with an empty profile.
+
+## 2026-12-28 · 1.0.39-1: long chats are fast again, Skip to end (AC-31, AC-32, AC-33)
+
+**Stage:** committed locally on `recheck-on-open-and-refresh` (on top of 1.0.38-1), not pushed; installed only if `pacman -Q asscode` says 1.0.39-1.
+
+**Cause of the slowness:** the chat page counted undoable changes by reading every saved copy and making every diff each 350 ms (1.3 GB in the owner's long chat), read the whole conversation again each time, and had one per-frame callback per code box. **Done:** see BACKLOG and `packaging/release-notes/v1.0.39-1.md`.
+
+**Checked:** Clippy, 204 workspace tests, window tests on an invisible display with `dist/long-chat/test.sh` (before/after numbers in before.log, after.log), including `desktop_commits_real_operator_actions`, which only needs a display taller than 720 px (the script makes it 1280x1000). Evidence: `dist/long-chat/review.html`.
+
+**Next:** owner runs `dist/long-chat/install.sh` and restarts AssCode; look at a long chat; `ram_scope: build` should show `$ASSCODE_JOBS` 12.
+
+## 2026-12-28 · 1.0.38-1: Claude jobs refused after the weekly reset
+
+**Stage:** committed locally on `recheck-on-open-and-refresh`, package built; installed only if `pacman -Q asscode` says 1.0.38-1. Not pushed.
+
+**Done:** the meter accepts an unused window without a reset time; opening and Refresh ask it for a new reading (`admission::recheck`). **Checked:** Clippy, workspace tests, 45 meter tests, new app and meter together in a private headless session. **Not checked:** the original failing report was never captured (cause inferred from the timing and a synthetic report with the same error). `desktop_commits_real_operator_actions` stops at the chat box height check in the headless host, on 1.0.37 too.
+
+**Next:** merge to main after the owner accepts it; confirm at the next weekly reset (4 Jan 2027, 02:00).
+
 ## 2026-12-26 · 1.0.37-1: web search setup works again (AC-30)
 
 **Stage:** installed and pushed (main; no AUR).

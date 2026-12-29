@@ -19,7 +19,7 @@ use std::{fs, path::Path};
 
 /// The tools a local model is offered: files, search, shell and memory. Left out: web pages and search (their results
 /// do not fit a small context), view_image, open_path, ask_owner and bash_job (long background work is not intern work).
-pub const TOOLS: [&str; 11] = [
+pub const TOOLS: [&str; 12] = [
     "read_file",
     "list_dir",
     "find_files",
@@ -30,6 +30,7 @@ pub const TOOLS: [&str; 11] = [
     "list_commands",
     "run_command",
     "remember",
+    "recall",
     "recipe",
 ];
 
@@ -521,6 +522,8 @@ pub fn run(
                     // full note out of RESULT_LIMIT, even when the command fails.
                     pending = updates::pending(dir);
                     for path in &pending {
+                        // (No rule-check line here: a local model's prompt budget has no room for it beside a
+                        // correction of full length.)
                         required.push_str(&format!("\nOwner correction (applies now): {}", fs::read_to_string(path)?));
                     }
                     reply

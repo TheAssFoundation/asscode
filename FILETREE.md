@@ -31,7 +31,7 @@ asscode/
 │   │   └── src/ui_test.rs      # GTK interaction and window checks
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
-│   ├── asscode-core/          # Lifecycle, scheduling, worker supervision, chats (chat.rs), evidence pages (evidence.rs)
+│   ├── asscode-core/          # Lifecycle, scheduling, worker supervision, chats (chat.rs), evidence pages (evidence.rs), finish check against BACKLOG.md (finish.rs)
 │   │   ├── src/chat/attachment.rs # Validate and snapshot owner-selected text and images
 │   │   ├── src/chat/title.rs  # Renews a chat's title as its topic changes
 │   │   ├── src/chat/review.rs # Private evidence references, branch records and review dispatch
@@ -46,6 +46,7 @@ asscode/
 │   │   ├── src/checks.rs      # Shared live and final check interpretation and display of command outcomes
 │   │   ├── src/patch.rs       # Preflight, preview, grouped write and undo for multi-file edits
 │   │   ├── src/recipes.rs     # Project-specific commands saved by request against successful audit receipts
+│   │   ├── src/scratch.rs     # /scratch: a chat's folder on the owner's scratch drive, the 50 GiB first-in-first-out sweep, the 1 GiB notice
 │   │   ├── src/updates.rs     # Owner correction delivery, scoped background discovery and completion notices
 │   │   └── src/lsp.py         # Embedded JSON-RPC client for sandboxed rust-analyzer and clangd queries
 │   ├── asscode-policy/        # Protected edits, TOML profiles and evidence gates
@@ -53,6 +54,7 @@ asscode/
 │   │   └── src/lib.rs         # Provider calls and content-free model.progress markers for Claude job attempts
 │   ├── asscode-sandbox/       # Read-only snapshots, Linux process isolation and explicit desktop execution; spawn.rs refuses arguments Linux would refuse, by name
 │   │   ├── src/ram.rs         # Resource limits and verified user scope for sandboxed RAM builds and guest boots
+│   │   ├── src/memory.rs      # Watches a RAM sandbox at its memory limit: stops a stuck small one, says in the result what the limit did
 │   │   └── src/desktop.rs     # Opt-in host Bash, session environment, process-group supervision and output capture
 │   └── asscode-store/         # SQLite handoffs, sessions, command approvals, owner settings (settings.rs), memory notes (memory.rs), owner questions (questions.rs), folders to open for open_path (opens.rs), messages for tell_owner (announcements.rs)
 ├── docs/                      # Purpose, architecture, policy, providers, tools (MCP); screenshots/ for the README
@@ -111,4 +113,24 @@ asscode/
 - packaging/release-notes/v1.0.35-1.md: release notes, less friction in the sandbox
 - packaging/release-notes/v1.0.36-1.md  # 1.0.36: sandbox commands never collide
 - packaging/release-notes/v1.0.37-1.md  # 1.0.37: web search setup works again
+- packaging/release-notes/v1.0.38-1.md  # 1.0.38: no more refused Claude jobs after a weekly reset; Refresh rechecks
+- packaging/release-notes/v1.0.39-1.md  # 1.0.39: long chats are fast again, Skip to end
+- packaging/release-notes/v1.0.40-1.md  # 1.0.40: several decisions in one window
+- packaging/release-notes/v1.0.41-1.md  # 1.0.41: models search all memory notes
+- packaging/release-notes/v1.0.42-1.md  # 1.0.42: known failures, recall across folders
+- crates/asscode-store/src/failures.rs  # the failure ledger
+- crates/asscode-app/src/failures_ui.rs  # the Failures page
+- packaging/release-notes/v1.0.44-1.md  # 1.0.44: RAM sandboxes wait in line, small has its own slot, /scratch on a drive
+- packaging/release-notes/v1.0.45-1.md  # 1.0.45: a finished chat is checked against BACKLOG.md
+- packaging/release-notes/v1.0.46-1.md  # 1.0.46: the status words in a moving bar; cut-off background jobs are told
+- packaging/release-notes/v1.0.47-1.md  # 1.0.47: a note may have 1,800 characters; a refusal says the length
+- packaging/release-notes/v1.0.43-1.md  # 1.0.43: sandbox memory limit named, stopped turns not forgotten, rule check at every way in
+- dist/failures/: logs and picture of 1.0.42-1; local, not in git
+- dist/note-limit/: build.sh, install.sh, test log of 1.0.47-1; local, not in git
+- dist/status-bar/: test.sh (window tests on an invisible display; ALSO= runs one more command in the same build), build.sh, install.sh, logs, pictures, clip and review page of 1.0.46-1; local, not in git
+- dist/scratch-queue/: build.sh, install.sh, test.sh, logs, picture and review page of 1.0.44-1; local, not in git
+- dist/ingress/: build.sh, install.sh, logs and review page of 1.0.43-1; local, not in git
+- dist/memory-search/: logs of 1.0.41-1; local, not in git
+- dist/bundled-decisions/: window pictures, logs and test script of 1.0.40-1; local, not in git
+- dist/long-chat/: evidence of 1.0.39-1 (review.html, test.sh for window tests on an invisible display, build.sh, install.sh, undo.sh, logs, pictures, clip); local, not in git
 - dist/root-folders/: logs and install script of 1.0.35-1; local, not in git

@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-fn label(text: &str, class: &str) -> gtk::Label {
+pub(crate) fn label(text: &str, class: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.set_wrap(true);
@@ -18,7 +18,7 @@ fn label(text: &str, class: &str) -> gtk::Label {
     label
 }
 
-fn date(seconds: u64) -> String {
+pub(crate) fn date(seconds: u64) -> String {
     glib::DateTime::from_unix_local(seconds as i64)
         .ok()
         .and_then(|time| time.format("%b %e, %H:%M").ok())
@@ -67,7 +67,7 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
     inner.append(&label(
         "Short facts and decisions models saved with the remember tool, or that you added. Every later chat and job in that \
          workspace gets the pinned notes and the newest others, 32 KiB together. When that is full, the oldest unpinned notes move to the \
-         archive at the end of this page. Pin rules and decisions that must stay.",
+         archive at the end of this page, where models still find them by searching. Pin rules and decisions that must stay.",
         "muted",
     ));
     let workspaces = gtk::StringList::new(&[]);
@@ -178,7 +178,7 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
             }
             let rows = gtk::Box::new(gtk::Orientation::Vertical, 6);
             let archive =
-                gtk::Expander::new(Some(&format!("Archive: {} older notes that models no longer get", old.len())));
+                gtk::Expander::new(Some(&format!("Archive: {} older notes that models find by searching", old.len())));
             archive.set_widget_name("memory-archive");
             archive.set_child(Some(&rows));
             list.append(&archive);

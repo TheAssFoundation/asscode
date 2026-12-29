@@ -2,6 +2,7 @@
 //! a command on the owner's real desktop, with no boundary at all, for when the owner has switched that on.
 
 mod desktop;
+mod memory;
 mod ram;
 pub mod spawn;
 pub use desktop::{DESKTOP_MAX_SECONDS, Desktop, run_on_desktop, run_on_desktop_until};
@@ -44,6 +45,8 @@ pub struct Output {
     pub stdout: String,
     pub stderr: String,
     pub output_truncated: bool,
+    /// What AssCode itself has to say about the run (a RAM sandbox's memory limit); empty when nothing.
+    pub note: String,
 }
 
 impl Output {
@@ -172,6 +175,7 @@ pub fn run(request: &Request<'_>) -> Result<Output> {
         stdout,
         stderr,
         output_truncated: out_truncated || err_truncated,
+        note: String::new(),
     })
 }
 
@@ -214,6 +218,8 @@ pub struct Overlay<'a> {
     pub loopback: bool,
     /// A folder in RAM that outlives the call, at /ram (build output a later call of the same chat or job reuses).
     pub ram_dir: Option<&'a Path>,
+    /// A folder on a drive that outlives a restart, at /scratch (results and small builds; the owner's scratch folder).
+    pub scratch_dir: Option<&'a Path>,
 }
 
 /// A shell command over the workspace overlay. Same isolation as `run`: no network (its own namespace plus a
@@ -295,15 +301,17 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         filter()?
     };
     // The runner owns the slot until it reaps the job, including on timeout and cancellation.
-    let (mut command, _ram_slot) = match overlay.ram_scope {
+    // A taken slot is waited for, first come first served: ten minutes, or as long as the command itself may run
+    // (a background job with hours to go stands in line for hours). The time limit starts when it runs.
+    let (mut command, _ram_slot, waited) = match overlay.ram_scope {
         Some(scope) => {
-            let (command, slot) = scope.command()?;
-            (command, Some(slot))
+            let (command, slot, waited) = scope.command(timeout.max(Duration::from_secs(600)))?;
+            (command, Some(slot), waited)
         }
         None => {
             let mut command = Command::new("/usr/bin/bwrap");
             command.env_clear();
-            (command, None)
+            (command, None, Duration::ZERO)
         }
     };
     command.args([
@@ -365,7 +373,15 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         ensure!(ram.is_absolute() && ram.is_dir(), "the RAM folder must exist");
         // Build output never lands in the owner's folders on the drive, in any sandbox, and the next call finds it.
         command.arg("--bind").arg(ram).arg("/ram");
+        // Where the same folder is on the desktop: a finished package leaves RAM by a copy from there.
+        command.arg("--setenv").arg("ASSCODE_RAM_HOST").arg(ram);
         command.args(["--setenv", "ASSCODE_RAM", "/ram", "--setenv", "CARGO_TARGET_DIR", "/ram/cargo-target"]);
+    }
+    if let Some(scratch) = overlay.scratch_dir {
+        ensure!(scratch.is_absolute() && scratch.is_dir(), "the scratch folder must exist");
+        command.arg("--bind").arg(scratch).arg("/scratch");
+        command.arg("--setenv").arg("ASSCODE_SCRATCH_HOST").arg(scratch);
+        command.args(["--setenv", "ASSCODE_SCRATCH", "/scratch"]);
     }
     if overlay.network && !overlay.loopback {
         command.args([
@@ -533,6 +549,9 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
     let out = thread::spawn(move || collect(stdout));
     let err = thread::spawn(move || collect(stderr));
     let mut timed_out = false;
+    // A RAM sandbox is watched at its memory limit: what the limit did is said in the result, and a small one that
+    // only waits for memory is stopped instead of holding the machine up until its time limit.
+    let mut watch = overlay.ram_scope.map(|scope| memory::Watch::new(scope, child.id()));
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -542,8 +561,15 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
             child.kill()?;
             break child.wait()?;
         }
+        if watch.as_mut().is_some_and(memory::Watch::stuck) {
+            child.kill()?;
+            break child.wait()?;
+        }
         thread::sleep(Duration::from_millis(5));
     };
+    if let Some(watch) = watch.as_mut() {
+        watch.look();
+    }
     let (stdout, out_truncated) = out.join().map_err(|_| anyhow::anyhow!("stdout reader panicked"))??;
     let (stderr, err_truncated) = err.join().map_err(|_| anyhow::anyhow!("stderr reader panicked"))??;
     Ok(Output {
@@ -553,6 +579,18 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         stdout,
         stderr,
         output_truncated: out_truncated || err_truncated,
+        note: {
+            let mut note = watch.map(|watch| watch.note()).unwrap_or_default();
+            if waited >= Duration::from_secs(2) {
+                let line = if note.is_empty() { "" } else { "\n" };
+                note = format!(
+                    "[AssCode] It waited {} s in line for the RAM slot (another RAM sandbox was running); its time \
+                     limit began after that.{line}{note}",
+                    waited.as_secs()
+                );
+            }
+            note
+        },
     })
 }
 
@@ -702,6 +740,7 @@ mod busy_tests {
             stdout: stdout.into(),
             stderr: stderr.into(),
             output_truncated: false,
+            note: String::new(),
         };
         let refused = "bwrap: Can't make overlay mount on (null) with options upperdir=/proc/self/fd/6: Device or resource busy\n";
         assert!(still_busy(&output(1, "", refused)));

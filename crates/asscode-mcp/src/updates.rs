@@ -2,6 +2,17 @@
 //! A note is claimed once, at a tool-result boundary, or carried into the next prompt.
 use super::*;
 
+/// Said at every point where a model takes up work it did not just begin itself: the continuation of a cut-off turn,
+/// a message after a stopped or failed turn, a job tried again, a correction from the owner in the middle of a turn.
+/// The rules are in the instructions of every start; this makes the model hold the work in flight against them
+/// before it carries on (28 Dec 2026: a continued turn went on with a kernel build on the drive and read the rule
+/// about builds in RAM only later).
+pub const RULES_FIRST: &str = "Rule check first: before you carry on, hold the work in flight against the owner's rules \
+in your instructions. They apply to what was begun earlier too, by you or by an earlier attempt: builds run in the RAM \
+sandbox (ram_scope: build), not through desktop commands and not on the drive; the project's BACKLOG.md comes first; \
+what the rules say must not be touched stays untouched. Stop or redo whatever breaks a rule, and say in your report \
+what you found.";
+
 /// With this private input file, AssCode itself drives the model loop and
 /// reserves prompt space for the owner separately from bounded tool output.
 pub const LOCAL_INPUT: &str = "local-owner-input.txt";
@@ -139,10 +150,20 @@ impl AssCodeTools {
                     continue;
                 }
                 format!("finished: {outcome}, {}", if collected { "collected" } else { "collect with bash_job" })
-            } else if notify {
-                continue;
             } else if background::runner(&root).is_some() {
+                if notify {
+                    continue;
+                }
                 "running".into()
+            } else if notify {
+                // Its process is gone and it left no result: a restart of the computer or of AssCode ended it. Told once,
+                // like a finished job: until 1.0.46 a chat only found out by asking for each job (owner, 29 Dec 2026).
+                if !gone(&root) || File::create_new(root.join("notified")).is_err() {
+                    continue;
+                }
+                "interrupted, no result: its process is gone (a restart of the computer or of AssCode ends background \
+                 jobs). Nothing more will come from it; start it again if its work is still needed"
+                    .into()
             } else {
                 "interrupted, no result".into()
             };
@@ -162,6 +183,7 @@ impl AssCodeTools {
     }
 
     pub(super) fn notices(&self) -> Vec<String> {
+        // (see `gone` below for when a job counts as cut off)
         if self.run_dir().join(LOCAL_INPUT).is_file() {
             // The local loop acknowledges these only after the next model call.
             return Vec::new();
@@ -171,12 +193,51 @@ impl AssCodeTools {
             if let Ok(text) = fs::read_to_string(&path)
                 && fs::rename(&path, path.with_extension("sent")).is_ok()
             {
-                result.push(format!("Owner correction (applies now): {text}"));
+                result.push(format!("Owner correction (applies now): {text}\n{RULES_FIRST}"));
             }
         }
         for job in self.jobs(true) {
             result.push(format!("Background job {job}"));
         }
         result
+    }
+}
+
+/// A background job that will never report: no result, no runner, and not started a moment ago (between the start of
+/// a runner and the file with its number, and until it carries its own name, a new job looks the same).
+pub(crate) fn gone(job: &Path) -> bool {
+    let old = fs::metadata(job.join("spec.json"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(30));
+    old && !job.join("done.json").exists() && background::runner(job).is_none()
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::gone;
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
+
+    #[test]
+    fn a_job_cut_off_by_a_restart_is_told_and_a_new_or_finished_one_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let job = tmp.path();
+        let spec = job.join("spec.json");
+        fs::write(&spec, "{}").unwrap();
+        fs::write(job.join("runner.pid"), "999999999").unwrap();
+        assert!(!gone(job), "started a moment ago: its runner may not be there yet");
+        fs::File::options()
+            .write(true)
+            .open(&spec)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        assert!(gone(job), "an hour old, no result, no such process");
+        fs::write(job.join("done.json"), "{}").unwrap();
+        assert!(!gone(job), "it has a result");
     }
 }

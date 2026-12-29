@@ -188,6 +188,7 @@ pub fn run_on_desktop_until(
         stdout,
         stderr,
         output_truncated: out_truncated || err_truncated,
+        note: String::new(),
     })
 }
 

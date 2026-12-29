@@ -1131,9 +1131,27 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
                 given.text.push_str(&format!("\n\n{memory}"));
             }
         }
+        // Notes filed under a folder around or inside these are found by searching only.
+        let near: usize = asscode_store::memory::places(&access.store, workspace, &profile.folders)
+            .iter()
+            .filter(|place| !places.contains(place))
+            .map(|place| {
+                asscode_store::memory::load(&access.store, place).notes.len()
+                    + asscode_store::memory::archived(&access.store, place).len()
+            })
+            .sum();
+        if near > 0 {
+            given.text.push_str(&format!(
+                "\n\n{near} more memory notes are filed under folders around or inside yours; search them with the recall tool."
+            ));
+        }
         if local {
             given.text.push_str("\nRead project documentation first. Only foreground Bash is available. No network shell or desktop access. Never print secrets.");
             return given;
+        }
+        let failures = asscode_store::failures::as_instructions(&access.store, workspace);
+        if !failures.is_empty() {
+            given.text.push_str(&format!("\n\n{failures}"));
         }
         let settings = asscode_store::settings::load(&access.store);
         given.text.push_str(&format!(
@@ -1143,7 +1161,10 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
              - Sandboxed bash runs at the folders' real paths ({}; /workspace links there), so absolute paths in scripts, project \
              files and logs work. It starts in that folder. Each sandbox gets a fresh, empty /tmp; /ram is a \
              folder in RAM that stays from one call to the next (removed after 30 idle minutes): build there, never in the \
-             project folder on the drive (CARGO_TARGET_DIR already points to /ram/cargo-target). Git-ignored pages, \
+             project folder on the drive (CARGO_TARGET_DIR already points to /ram/cargo-target). A finished package or \
+             other large result leaves RAM by a copy: /ram is the folder $ASSCODE_RAM_HOST names (echo it in the sandbox) \
+             on the desktop, so `cp` it from there with a desktop command; never build a second time on the drive to \
+             get a result out. Git-ignored pages, \
              pictures, logs and scripts a command writes come back to the folders; other ignored output stays in the \
              sandbox. Tests that open sockets: bash with private_net: true (loopback only, listening allowed). Commit \
              with patch_files action commit (paths, message); the sandbox never writes .git. Debuggers \
@@ -1158,8 +1179,8 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
              once and the job keeps running between turns; use bash_job action list to rediscover it. Collect the \
              result with bash_job and its id (wait_secs to wait; action stop requests cancellation, then check status).\n\
              - Sandboxed bash {} the GPU{} and {} the network{}.\n\
-             - For builds and tools/ram use sandboxed bash with ram_scope: \"build\" (8 threads, 24 GiB private /tmp, 32 GiB \
-             memory cap; Cargo builds there land in RAM, not on the drive), \"small\" for light checks (2 threads, 1 GiB), or \"vm\" only for KVM guest boots \
+             - For builds and tools/ram use sandboxed bash with ram_scope: \"build\" (most processor threads, see $ASSCODE_JOBS; 24 GiB private /tmp, 32 GiB \
+             memory cap; Cargo builds there land in RAM, not on the drive), \"small\" for light checks only (2 threads, 4 GiB; no renders, encodes or builds: what does not fit is ended), or \"vm\" only for KVM guest boots (every thread) \
              (KVM setting: {}). Read the project's recipes first. Do not combine ram_scope and desktop.\n\
              - For host-only work use bash with desktop: true (currently {}; controlled in Settings). \
              Do not ask to enable desktop commands or KVM. When off, use the sandbox for supported work. \
@@ -1178,12 +1199,26 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
             if settings.desktop { "on" } else { "off" },
             if settings.soft_secrets { "sandbox programs can use them but file tools withhold their contents" } else { "hidden in the sandbox and file tools by default" },
         ));
+        if settings.scratch.as_deref().is_some_and(Path::is_dir) {
+            given.text.push_str(
+                "\n- /scratch in sandboxed bash is this chat's own folder on the owner's scratch drive (on the desktop: \
+                 the folder $ASSCODE_SCRATCH_HOST names). It outlives a restart of AssCode and of the computer, which \
+                 /ram and /tmp do not. The owner's rule: put results there (finished packages, logs, what a later step \
+                 needs) and whole builds only when their folder stays under 1 GiB; a bigger build tree stays in /ram \
+                 and only its result is copied to /scratch. AssCode keeps the scratch area under 50 GiB by removing the \
+                 oldest folders first and tells you when yours passes 1 GiB. A file named KEEP in a folder keeps it for \
+                 good: only on the owner's word.",
+            );
+        }
         given.text.push_str(
-            "\n\nUse the remember tool to save facts or decisions later sessions in this workspace should know. When a \
+            "\n\nUse the remember tool to save facts or decisions later sessions in this workspace should know, and \
+             recall to search the notes, also those too old to be listed above, before working out again what an earlier \
+             session may have found. When a \
              decision is genuinely the owner's (what something should do, look or feel like, or which of several \
              reasonable directions to take), ask with ask_owner: 2 to 4 concrete options, your recommendation first and \
-             marked (Recommended). Do not ask about things you can find out with the tools, and do not ask the same \
-             question twice.",
+             marked (Recommended). Collect the decisions you need and ask them together in one call (its questions \
+             list), so the owner answers them all in one go. Do not ask about things you can find out with the tools, \
+             and do not ask the same question twice.",
         );
         if let Some(changes) = recent_package_changes(Path::new("/var/log/pacman.log"), std::time::SystemTime::now()) {
             given.text.push_str(&format!(

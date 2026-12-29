@@ -216,7 +216,12 @@ notes. Models save notes with the `remember` tool; the **Memory** page lists
 them per workspace to edit, delete or add your own. Models get the pinned notes and
 the newest others, 32 KiB together; the oldest unpinned notes make room and move to an archive.
 **Pin** keeps a rule or decision for good (up to 16 KiB of pins), and the archive on that page
-lists the older notes to pin again. With *Keep SESSION.md and
+lists the older notes to pin again. Models search all notes, the archived ones
+too, with the `recall` tool. The **Failures** page lists errors that keep coming back across
+chats, counted by AssCode itself; a model that runs into a known one is told so, with what worked last time. A RAM sandbox
+that runs out of memory is ended and named instead of left waiting, and a message whose turn you stopped goes to the
+model with your next one. RAM sandboxes wait in line for their slot instead of being refused, and a scratch folder
+named in Settings gives every sandbox a `/scratch` on a drive that outlives a restart (50 GiB, oldest out first). With *Keep SESSION.md and
 FILETREE.md up to date* on, models with tools maintain those two files.
 Models can look at pictures (renders, screenshots) with `view_image`. Long
 commands (renders, bakes, builds) can run as background jobs that keep going
@@ -234,7 +239,7 @@ commands. Background limits are 24 hours on the desktop and 6 hours in the sandb
 See [guarded Unreal launches and EngineWire](docs/tools.md#developers-and-unreal).
 
 **RAM builds and guest boots.** On a system with a systemd user manager and cgroup v2,
-`ram_scope: "build"` gives a sandbox 8 processor threads and 24 GiB of private temporary space in RAM under a
+`ram_scope: "build"` gives a sandbox three quarters of the processor threads and 24 GiB of private temporary space in RAM under a
 32 GiB memory limit; Cargo builds there never touch the drive. **Settings → KVM for sandboxed guest boots** is a separate, persistent switch. Only
 `ram_scope: "vm"` uses `/dev/kvm`. Both jobs work with desktop commands off.
 See [RAM profiles and example calls](docs/tools.md#ram-profiles).
@@ -252,7 +257,8 @@ desktop or speakers.
 When a decision is yours to make, a model asks with the `ask_owner` tool: a
 window shows the question, its options (recommendation first) and room for
 your own answer; the model waits up to ten minutes, and if you skip it
-decides itself and says what it assumed.
+decides itself and says what it assumed. Several decisions come in one window:
+answer or skip each, then send them together (the model waits up to thirty minutes).
 **Open evidence page** on any job (Review, History) or chat builds one
 self-contained HTML page (`~/.local/share/asscode/evidence/`) and opens it in
 your default browser. The report begins with an excerpt from the latest answer,

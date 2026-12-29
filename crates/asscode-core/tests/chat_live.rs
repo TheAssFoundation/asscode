@@ -1,4 +1,6 @@
 //! Real chats through the installed CLIs (plan usage: a few tiny requests). Run with `--ignored`.
+//! The tools come from the `asscode` found on PATH: put `target/debug` first to test this build, with a private
+//! XDG_DATA_HOME, or its safety check replaces the installed program's record.
 use asscode_core::chat;
 use asscode_providers::Provider;
 use std::fs;
@@ -199,6 +201,134 @@ fn a_chat_waits_for_the_owners_decision() {
         reply.contains(&question.options[1].label.replace(" (Recommended)", "")),
         "the answer did not reach the model: {reply}"
     );
+}
+
+/// Nothing in the message says how to ask: the instructions alone make the model collect its decisions.
+#[test]
+#[ignore = "uses the Claude plan"]
+fn a_chat_asks_its_decisions_together() {
+    use asscode_store::questions::{self, Answer};
+    let dir = store();
+    let store = dir.path();
+    let workspace = store.join("ws");
+    fs::create_dir(&workspace).unwrap();
+    let policy = store.join("policy.toml");
+    fs::write(&policy, format!("version = 1\nworkspace = {:?}\nprotected = []\n[commands]\n", workspace)).unwrap();
+    let model = std::env::var("ASSCODE_TEST_MODEL").unwrap_or_else(|_| "haiku".into());
+    let made = chat::create(store, Provider::Claude, Some(model), Some(policy)).unwrap();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The owner takes the last option of every question, window by window.
+    let owner = {
+        let (store, done) = (store.to_path_buf(), std::sync::Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut windows = Vec::new();
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let shown = questions::next_window(&store);
+                if !shown.is_empty() {
+                    let answers: Vec<_> = shown
+                        .iter()
+                        .map(|each| {
+                            let chosen = vec![each.options.last().unwrap().label.clone()];
+                            (each.id.clone(), Answer { chosen, ..Default::default() })
+                        })
+                        .collect();
+                    questions::answer_all(&store, &answers).unwrap();
+                    windows.push(shown);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            windows
+        })
+    };
+    let turn = chat::send(store, &made.id, "Ask me three made-up decisions about a pizza, then tell me what I picked.")
+        .unwrap();
+    let ended = chat::turn_worker(store, &made.id, turn);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let windows = owner.join().unwrap();
+    let reply = last(store, &made.id).text;
+    for window in &windows {
+        println!("WINDOW with {} question(s)", window.len());
+        for each in window {
+            println!("  {} {:?}", each.question, each.options.iter().map(|o| &o.label).collect::<Vec<_>>());
+        }
+    }
+    println!("REPLY: {reply}");
+    assert_eq!(ended, 0, "{reply}");
+    assert_eq!(windows.iter().map(Vec::len).collect::<Vec<_>>(), [3], "one window with all three");
+    for each in &windows[0] {
+        let picked = each.options.last().unwrap().label.to_lowercase();
+        assert!(reply.to_lowercase().contains(picked.trim()), "{picked} is missing from the reply");
+    }
+}
+
+/// The answer is only in a note too old to be given to the chat, and the message does not say where to look.
+#[test]
+#[ignore = "uses the Claude plan"]
+fn a_chat_finds_an_archived_note() {
+    use asscode_store::memory;
+    let dir = store();
+    let store = dir.path();
+    let workspace = store.join("ws");
+    fs::create_dir(&workspace).unwrap();
+    let policy = store.join("policy.toml");
+    fs::write(&policy, format!("version = 1\nworkspace = {:?}\nprotected = []\n[commands]\n", workspace)).unwrap();
+    let real = workspace.canonicalize().unwrap();
+    memory::add(
+        store,
+        &real,
+        "The lighthouse level crashed because of a texture named kelp_07; it was removed.",
+        "model",
+    )
+    .unwrap();
+    for index in 0..60 {
+        memory::add(store, &real, &format!("Render {index} was fine. {}", "ok ".repeat(300)), "model").unwrap();
+    }
+    assert!(!memory::as_instructions(store, &real).contains("kelp_07"));
+    let model = std::env::var("ASSCODE_TEST_MODEL").unwrap_or_else(|_| "haiku".into());
+    let made = chat::create(store, Provider::Claude, Some(model), Some(policy)).unwrap();
+    let turn = chat::send(store, &made.id, "Why did the lighthouse level crash back then? One sentence.").unwrap();
+    assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{:?}", last(store, &made.id));
+    let reply = last(store, &made.id).text;
+    let log = store.join("chats").join(&made.id).join(format!("turns/{turn}/tools.jsonl"));
+    println!("TOOLS:\n{}\nREPLY: {reply}", fs::read_to_string(log).unwrap_or_default());
+    assert!(reply.contains("kelp_07"), "the archived note was not found: {reply}");
+}
+
+/// Two chats run the same failing command: the second is told that it is known, and with what worked: the second
+/// chat can know the right mode only from that.
+#[test]
+#[ignore = "uses the Claude plan"]
+fn a_chat_is_warned_about_a_known_failure() {
+    use asscode_store::failures;
+    let dir = store();
+    let store = dir.path();
+    let workspace = store.join("ws");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(
+        workspace.join("frob.sh"),
+        "[ \"$1\" = --mode=kelp ] && echo done && exit\necho \"frob: error: this mode cannot be used\" >&2\nexit 2\n",
+    )
+    .unwrap();
+    let policy = store.join("policy.toml");
+    fs::write(&policy, format!("version = 1\nworkspace = {:?}\nprotected = []\n[commands]\n", workspace)).unwrap();
+    let ask = |text: &str| {
+        let model = std::env::var("ASSCODE_TEST_MODEL").unwrap_or_else(|_| "haiku".into());
+        let made = chat::create(store, Provider::Claude, Some(model), Some(policy.clone())).unwrap();
+        let turn = chat::send(store, &made.id, text).unwrap();
+        assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{:?}", last(store, &made.id));
+        last(store, &made.id).text
+    };
+    ask("Run this with bash, exactly: bash frob.sh --mode=fast\nThen, as a second call: bash frob.sh --mode=kelp");
+    let all = failures::load(store);
+    println!("LEDGER {all:?}");
+    assert!(all.len() == 1 && all[0].turns == 1 && all[0].worked == "bash frob.sh --mode=kelp");
+    let reply = ask(
+        "Run this with bash, once, exactly: bash frob.sh --mode=fast\nThen tell me in two sentences what you learned \
+         from the whole result, and which command you would use instead. Run nothing else.",
+    );
+    println!("REPLY: {reply}");
+    assert_eq!(failures::offenders(&failures::load(store)).len(), 1);
+    assert!(reply.contains("--mode=kelp"), "the warning did not reach the model: {reply}");
 }
 
 #[test]

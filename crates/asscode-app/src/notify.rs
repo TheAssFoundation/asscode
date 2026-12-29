@@ -146,8 +146,14 @@ pub fn snapshot(store: &Path) -> Snapshot {
         let answering = asscode_core::chat::running(store, &chat.id).is_some();
         now.chats.insert(chat.id, (answering, chat.title));
     }
+    // Decisions asked together are one window, so one notification.
     for question in asscode_store::questions::pending(store) {
-        now.questions.insert(question.id, question.question);
+        let text = if question.of > 1 {
+            format!("{} decisions: {}", question.of, question.question)
+        } else {
+            question.question.clone()
+        };
+        now.questions.entry(question.window_key().to_owned()).or_insert(text);
     }
     if let Ok(approvals) = asscode_store::approvals::Approvals::open(store, false)
         && let Ok(pending) = approvals.list()

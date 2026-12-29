@@ -63,6 +63,9 @@ pub struct Done {
     /// The command could not run at all.
     #[serde(default)]
     pub error: String,
+    /// What AssCode has to say about the run (a RAM sandbox's memory limit).
+    #[serde(default)]
+    pub note: String,
     pub ended: u64,
 }
 
@@ -195,6 +198,7 @@ pub fn run_job(dir: &Path) -> anyhow::Result<()> {
                     timed_out: false,
                     stopped: true,
                     error: "stopped while it was waiting for a free slot; it never ran".into(),
+                    note: String::new(),
                     ended,
                 };
                 asscode_store::storage::write_atomic(&dir.join("done.json"), &serde_json::to_vec(&done)?)?;
@@ -249,9 +253,18 @@ pub fn run_job(dir: &Path) -> anyhow::Result<()> {
             timed_out: output.timed_out,
             stopped,
             error: if !output.success() && spec.plan.is_some() { output.stderr } else { String::new() },
+            note: output.note,
             ended,
         },
-        Err(error) => Done { code: None, signal: None, timed_out: false, stopped, error: format!("{error:#}"), ended },
+        Err(error) => Done {
+            code: None,
+            signal: None,
+            timed_out: false,
+            stopped,
+            error: format!("{error:#}"),
+            note: String::new(),
+            ended,
+        },
     };
     asscode_store::storage::write_atomic(&dir.join("done.json"), &serde_json::to_vec(&done)?)?;
     Ok(())

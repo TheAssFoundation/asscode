@@ -81,6 +81,13 @@ pub(crate) fn context(store: &Path, key: &str, current: Option<&Path>) -> Result
                 let detail = row["detail"].as_str().unwrap_or_default();
                 let args = &row["args"];
                 match row["tool"].as_str() {
+                    // Several decisions in one call: the record already names each question with its answer.
+                    Some("ask_owner") if row["verdict"] == "ok" && args["questions"].is_array() => {
+                        decisions.push_back(short(detail, 2000));
+                        if decisions.len() > 4 {
+                            decisions.pop_front();
+                        }
+                    }
                     Some("ask_owner") if row["verdict"] == "ok" => {
                         decisions.push_back(format!(
                             "{} → {}",
@@ -146,6 +153,7 @@ pub(crate) fn context(store: &Path, key: &str, current: Option<&Path>) -> Result
             }
         }
         body.push("Resume at the first outstanding step. If offered, check bash_job action list before starting another build.".into());
+        body.push(updates::RULES_FIRST.into());
     }
     for text in corrections.iter().rev().take(4).rev() {
         body.push(format!("Owner correction: {text}"));
@@ -189,6 +197,7 @@ mod tests {
         fs::write(
             prior.join("tools.jsonl"),
             r#"{"tool":"ask_owner","args":{"question":"Theme?"},"verdict":"ok","detail":"Blue"}
+{"tool":"ask_owner","args":{"questions":["Saving?","Menu?"]},"verdict":"ok","detail":"1. Saving?\n   The owner chose: Slots.\n2. Menu?\n   The owner chose: Radial."}
 {"tool":"bash","args":{"command":"cargo test"},"verdict":"failed","detail":"exit status 1"}"#,
         )?;
         fs::write(prior.join("plan.json"), r#"[{"step":"Rebuild","status":"active"}]"#)?;
@@ -205,6 +214,7 @@ mod tests {
         changes::record(&prior.join("undo"), Path::new("button.rs"), None, b"draft")?;
         let Resume { text, required_at, pending } = context(store.path(), "a", Some(&next))?;
         assert_eq!(pending.len(), 1);
+        assert!(text.contains("Saving? The owner chose: Slots.") && text.contains("Menu? The owner chose: Radial."));
         assert!(text[required_at..].contains("no packaging") && text[required_at..].contains("Keep the dark theme"));
         for required in
             ["Blue", "cargo test: exit status 1", "Rebuild", "button.rs", "Keep the dark theme", "no packaging"]
@@ -212,6 +222,7 @@ mod tests {
             assert!(text.contains(required), "{text}");
         }
         assert!(!text.contains("other task") && !text.contains("different step"));
+        assert!(text.contains(updates::RULES_FIRST), "a job tried again checks the rules before it carries on");
         Ok(())
     }
 }

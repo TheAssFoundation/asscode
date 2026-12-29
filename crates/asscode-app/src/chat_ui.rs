@@ -11,7 +11,7 @@ use asscode_providers::{Provider, Status};
 use chat::attachment::Attachment;
 use gtk::{gio, glib, prelude::*};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -43,6 +43,11 @@ struct State {
     showing_changes: bool,
     /// The blocks the view shows now.
     shown_blocks: Vec<Block>,
+    /// The whole conversation; the view shows it from block `first` on.
+    talk: Vec<Block>,
+    first: usize,
+    /// The owner asked for earlier messages.
+    earlier: bool,
     /// Count the chat's videos again (after a turn ended or another chat was opened).
     recount_videos: bool,
 }
@@ -125,9 +130,12 @@ fn tool_title(name: &str, args: &serde_json::Value) -> String {
             None => pattern,
         }),
         "find_files" => field("glob"),
-        "web_search" => field("query"),
+        "web_search" | "recall" => field("query"),
         "web_fetch" => field("url"),
-        "ask_owner" => field("question"),
+        "ask_owner" => field("question").or_else(|| {
+            let several = args["questions"].as_array()?;
+            Some(format!("{} decisions: {}", several.len(), several.first()?["question"].as_str()?))
+        }),
         "remember" => field("note"),
         "tell_owner" => field("message"),
         "shared_context" => field("action")
@@ -194,6 +202,7 @@ fn turn_blocks(store: &Path, chat_id: &str, turn: u32, running: bool) -> Option<
         let (name, args) = marker.split_once(' ').unwrap_or((marker, "{}"));
         let args: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
         // Parallel commands may finish in a different order. Match Bash by command and mode, jobs by id.
+        let wanted: Option<String> = args["command"].as_str().map(|command| command.chars().take(500).collect());
         let outcome = outcomes
             .iter_mut()
             .find(|entry| {
@@ -206,9 +215,7 @@ fn turn_blocks(store: &Path, chat_id: &str, turn: u32, running: bool) -> Option<
                         "bash" => {
                             (args["desktop"] == true) == (recorded["desktop"] == true)
                                 && args["ram_scope"] == recorded["ram_scope"]
-                                && args["command"].as_str().is_some_and(|command| {
-                                    recorded["command"] == command.chars().take(500).collect::<String>()
-                                })
+                                && wanted.as_deref().is_some_and(|command| recorded["command"] == command)
                         }
                         "bash_job" => {
                             args["id"].as_str().unwrap_or_default() == recorded["id"].as_str().unwrap_or_default()
@@ -296,8 +303,100 @@ fn date(seconds: u64) -> String {
         .unwrap_or_default()
 }
 
+/// When a file last changed and how long it is; None while there is no such file.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// What the conversation is made of, as it was last read. A long chat is megabytes of text and tool results: only
+/// what changed is read again, and nothing at all while nobody writes.
+#[derive(Default)]
+struct Reading {
+    chat: String,
+    files: Vec<Stamp>,
+    turns: HashMap<u32, Turn>,
+}
+
+/// A turn as it was read: its files then, whether it was running, and what it showed.
+type Turn = (Vec<Stamp>, bool, Option<Vec<Block>>);
+
+impl Reading {
+    /// The conversation, or None when it is as it was the last time.
+    fn read(&mut self, store: &Path, chat: &chat::Chat) -> Option<Vec<Block>> {
+        if self.chat != chat.id {
+            *self = Self { chat: chat.id.clone(), ..Self::default() };
+        }
+        let folder = store.join("chats").join(&chat.id);
+        let running = chat::running(store, &chat.id).is_some();
+        let mut files = vec![running.then_some((std::time::UNIX_EPOCH, 0))];
+        files.extend(["messages.jsonl", "chat.json"].map(|name| stamp(&folder.join(name))));
+        for (_, dir) in chat::turns(store, &chat.id) {
+            // With the length first, so that a turn more or less never looks the same.
+            files.extend(
+                ["stream.txt", "tools.jsonl", asscode_providers::CONTEXT_REPORT, asscode_providers::CHECKING]
+                    .into_iter()
+                    .chain(["speaker.json", "invocation.txt", "result.json"])
+                    .map(|name| stamp(&dir.join(name))),
+            );
+        }
+        if files == self.files {
+            return None;
+        }
+        self.files = files;
+        Some(render(store, chat, self))
+    }
+
+    /// One turn's text and tool calls, read again only when its own files changed.
+    fn turn(&mut self, store: &Path, chat_id: &str, turn: u32, running: bool) -> Option<Vec<Block>> {
+        let dir = store.join("chats").join(chat_id).join("turns").join(turn.to_string());
+        let files: Vec<Stamp> = ["stream.txt", "tools.jsonl", asscode_providers::CONTEXT_REPORT]
+            .iter()
+            .map(|name| stamp(&dir.join(name)))
+            .collect();
+        if let Some((then, was_running, blocks)) = self.turns.get(&turn)
+            && *then == files
+            && *was_running == running
+        {
+            return blocks.clone();
+        }
+        let blocks = turn_blocks(store, chat_id, turn, running);
+        self.turns.insert(turn, (files, running, blocks.clone()));
+        blocks
+    }
+}
+
+/// How much of a conversation is laid out at once, in bytes of text (every block counts as 200 more). The rest is a
+/// press on "Show earlier messages" away.
+const ROOM: usize = 48 * 1024;
+
+fn weight(block: &Block) -> usize {
+    200 + match block {
+        Block::Name(text) | Block::Speaker(text, _) | Block::Text(text) | Block::Literal(text) => text.len(),
+        Block::Tool { .. } => 0,
+    }
+}
+
+/// Where to start so that about `ROOM` is shown up to the end: at a message, unless that one alone is far too long.
+fn window_start(talk: &[Block]) -> usize {
+    let (mut start, mut size) = (talk.len(), 0);
+    while start > 0 && size < ROOM {
+        start -= 1;
+        size += weight(&talk[start]);
+    }
+    let speaks = |block: &Block| matches!(block, Block::Name(_) | Block::Speaker(..));
+    let mut message = start;
+    while message > 0 && !speaks(&talk[message]) && size < ROOM * 2 {
+        message -= 1;
+        size += weight(&talk[message]);
+    }
+    if talk.get(message).is_none_or(speaks) { message } else { start }
+}
+
 /// Who said what, and the model's tool calls where they happened.
-fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
+fn render(store: &Path, chat: &chat::Chat, reading: &mut Reading) -> Vec<Block> {
     let model = provider_name(chat.provider);
     let mut blocks = Vec::new();
     for message in chat::messages(store, &chat.id) {
@@ -318,8 +417,10 @@ fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
         }
         // A model's answer is shown as the turn happened (text and tool calls in order); the saved answer is the end
         // of that stream. Older turns without a stream show the answer alone.
-        let turn =
-            message.turn.filter(|_| message.role == "model").and_then(|turn| turn_blocks(store, &chat.id, turn, false));
+        let turn = message
+            .turn
+            .filter(|_| message.role == "model")
+            .and_then(|turn| reading.turn(store, &chat.id, turn, false));
         match turn {
             Some(turn) => {
                 let streamed: String = turn
@@ -349,7 +450,7 @@ fn render(store: &Path, chat: &chat::Chat) -> Vec<Block> {
             blocks.push(Block::Text(note));
         }
         let live =
-            last.as_ref().and_then(|(number, _)| turn_blocks(store, &chat.id, *number, true)).unwrap_or_default();
+            last.as_ref().and_then(|(number, _)| reading.turn(store, &chat.id, *number, true)).unwrap_or_default();
         if !live.is_empty() {
             if let Some((n, _)) = last {
                 let (p, role, tip) = chat::review::speaker(store, chat, n);
@@ -544,12 +645,43 @@ pub fn build(
     let follow = gtk::CheckButton::with_label("Follow new output while the agent replies");
     follow.set_widget_name("chat-follow");
     let transcript = gtk::ScrolledWindow::builder().child(&view).vexpand(true).hexpand(true).build();
-    inner.append(&transcript);
+    markdown::fit_code_boxes(&view, &transcript);
+    // Over the conversation: back to its end, and at its start the messages that are not laid out.
+    let over = gtk::Overlay::builder().child(&transcript).build();
+    let skip = gtk::Button::with_label("Skip to end ↓");
+    skip.set_widget_name("chat-skip");
+    skip.set_tooltip_text(Some("Go to the newest message and stay there"));
+    skip.set_halign(gtk::Align::End);
+    let earlier = gtk::Button::with_label("Show earlier messages");
+    earlier.set_widget_name("chat-earlier");
+    earlier.set_halign(gtk::Align::Center);
+    earlier.set_valign(gtk::Align::Start);
+    skip.set_valign(gtk::Align::End);
+    for button in [&skip, &earlier] {
+        button.add_css_class("chat-over");
+        button.set_margin_top(10);
+        button.set_margin_bottom(14);
+        button.set_margin_end(22);
+        button.set_focus_on_click(false);
+        button.set_visible(false);
+        over.add_overlay(button);
+    }
+    inner.append(&over);
     let scrolled = scrolls_by_hand(&transcript);
-    let answering = Rc::new(std::cell::Cell::new(false));
-    {
+    let answering = Rc::new(Cell::new(false));
+    let end = {
         let (answering, follow) = (Rc::clone(&answering), follow.clone());
-        stay_at_the_end(&transcript, &scrolled, move || answering.get() && follow.is_active());
+        stay_at_the_end(&transcript, &scrolled, move || answering.get() && follow.is_active())
+    };
+    {
+        let (to_end, asked) = (Rc::clone(&end), Rc::clone(&state));
+        skip.connect_clicked(move |_| to_end.skip());
+        earlier.connect_clicked(move |_| asked.borrow_mut().earlier = true);
+        let (state, skip, earlier) = (Rc::clone(&state), skip.clone(), earlier.clone());
+        end.watch(move |place, at_end| {
+            skip.set_visible(!at_end && place.upper() - place.page_size() - place.value() > 24.);
+            earlier.set_visible(state.borrow().first > 0 && place.value() < 60.);
+        });
     }
 
     let input = gtk::TextView::builder()
@@ -590,7 +722,69 @@ pub fn build(
     undo.add_css_class("destructive-action");
     let hint = label("Ctrl+Enter sends.", "muted");
     hint.set_widget_name("chat-hint");
+    // The status words stand inside a bar that moves while this chat is working (owner, 29 December 2026: "i want the
+    // bar around the status text"). The words are the child and the bar lies over them, see-through, so it is exactly
+    // as large as the words, also when they wrap or the text size changes. Idle, the bar is not drawn.
+    // Drawn here: GTK's own progress bar keeps its thin strip however tall it is made, and would sit above the words.
+    let working = gtk::DrawingArea::new();
+    working.set_widget_name("chat-working");
+    working.set_opacity(0.0);
+    working.set_can_target(false);
+    let phase = Rc::new(Cell::new(0.0_f64));
+    {
+        let phase = Rc::clone(&phase);
+        working.set_draw_func(move |area, cr, width, height| {
+            let (width, height) = (f64::from(width), f64::from(height));
+            let outline = |x: f64, w: f64| {
+                let (y, h) = (0.5, height - 1.0);
+                let r = 8.0_f64.min(h / 2.0).min(w / 2.0);
+                cr.new_sub_path();
+                cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+                cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+                cr.arc(x + r, y + h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+                cr.arc(x + r, y + r, r, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+                cr.close_path();
+            };
+            let ink = area.color();
+            let (red, green, blue) = (f64::from(ink.red()), f64::from(ink.green()), f64::from(ink.blue()));
+            outline(0.5, width - 1.0);
+            cr.set_source_rgba(red, green, blue, 0.06);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(red, green, blue, 0.3);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            // The moving part goes there and back inside the frame.
+            outline(0.5, width - 1.0);
+            cr.clip();
+            let part = (width * 0.22).max(28.0).min(width);
+            let at = phase.get() % 2.0;
+            let at = if at > 1.0 { 2.0 - at } else { at };
+            outline(0.5 + (width - 1.0 - part) * at, part);
+            cr.set_source_rgba(0.184, 0.62, 0.431, 0.45);
+            let _ = cr.fill();
+        });
+    }
+    let status = gtk::Overlay::new();
+    status.set_widget_name("chat-status");
+    status.set_hexpand(true);
+    status.set_valign(gtk::Align::Center);
     hint.set_hexpand(true);
+    working.set_halign(gtk::Align::Fill);
+    working.set_valign(gtk::Align::Fill);
+    status.set_child(Some(&hint));
+    status.add_overlay(&working);
+    {
+        // Twenty steps a second and only while it shows: an idle window draws nothing for it.
+        let bar = working.downgrade();
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            let Some(bar) = bar.upgrade() else { return glib::ControlFlow::Break };
+            if bar.opacity() > 0.0 && bar.is_mapped() {
+                phase.set((phase.get() + 0.025) % 2.0);
+                bar.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
     for widget in [
         send.upcast_ref::<gtk::Widget>(),
         stop.upcast_ref(),
@@ -600,7 +794,7 @@ pub fn build(
         review.upcast_ref(),
         videos.upcast_ref(),
         undo.upcast_ref(),
-        hint.upcast_ref(),
+        status.upcast_ref(),
     ] {
         actions.append(widget);
     }
@@ -1114,7 +1308,7 @@ pub fn build(
     };
     let do_send: Rc<dyn Fn()> = {
         let (state, input, notice) = (state.clone(), input.clone(), notice.clone());
-        let waiting = Rc::new(std::cell::Cell::new(false));
+        let waiting = Rc::new(Cell::new(false));
         Rc::new(move || {
             if waiting.get() {
                 return;
@@ -1270,6 +1464,9 @@ pub fn build(
         let transcript = transcript.clone();
         let follow = follow.clone();
         let mut replying = None;
+        let mut reading = Reading::default();
+        // The saved copies the shown diffs were made from.
+        let mut diffed = Vec::new();
         // The chat whose finished answer was already scrolled to; its worker can end a little later.
         let mut settled: Option<String> = None;
         let (send, stop, undo, changes, evidence, videos) =
@@ -1413,6 +1610,10 @@ pub fn build(
                 Err(e) => format!(" Could not read queue: {e}"),
             };
             hint.set_text(format!("Ctrl+Enter sends. {status}{queue}").trim_end());
+            let moving = if busy { 1.0 } else { 0.0 };
+            if working.opacity() != moving {
+                working.set_opacity(moving);
+            }
             undo.set_label(&format!("Undo file changes ({undoable})"));
             changes.set_visible(undoable > 0 || changes.is_active());
             let showing_changes = state.borrow().showing_changes;
@@ -1425,16 +1626,46 @@ pub fn build(
                 (None, _) => String::new(),
             };
             let fresh = state.borrow().shown.as_ref() != Some(&showing);
-            let (talk, calls) = tool_tree::split(chat.as_ref().map(|chat| render(&store, chat)).unwrap_or_default());
-            tools.show(chat.as_ref().map_or("", |chat| &chat.id), &calls, busy);
+            if fresh {
+                reading = Reading::default();
+            }
+            let news = match &chat {
+                Some(chat) => reading.read(&store, chat),
+                None => fresh.then(Vec::new),
+            };
+            let talked = news.is_some();
+            if let Some(blocks) = news {
+                let (talk, calls) = tool_tree::split(blocks);
+                tools.show(chat.as_ref().map_or("", |chat| &chat.id), &calls, busy);
+                state.borrow_mut().talk = talk;
+            }
+            let wants_earlier = std::mem::take(&mut state.borrow_mut().earlier) && !showing_changes;
+            // Only the newest part is laid out. It moves along when a long answer has been read at its end.
+            let talk = std::mem::take(&mut state.borrow_mut().talk);
+            let before = state.borrow().first.min(talk.len());
+            let first = if fresh {
+                window_start(&talk)
+            } else if wants_earlier {
+                window_start(&talk[..before])
+            } else if talked && end.reached.get() && talk[before..].iter().map(weight).sum::<usize>() > ROOM * 5 / 2 {
+                window_start(&talk)
+            } else {
+                before
+            };
+            let moved = first != before && !fresh;
+            state.borrow_mut().first = if showing_changes { 0 } else { first };
             let changed = match (&chat, showing_changes) {
                 (Some(chat), true) => {
-                    let diffs = chat::diffs(&store, &chat.id);
-                    let diffs = if diffs.is_empty() { "No tracked changes left to undo.".to_owned() } else { diffs };
-                    let buffer = view.buffer();
-                    let current = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                    if fresh || current != diffs {
-                        buffer.set_text(&diffs);
+                    let copies: Vec<_> = chat::turns(&store, &chat.id)
+                        .iter()
+                        .map(|(_, dir)| asscode_mcp::changes::stamp(&dir.join("undo")))
+                        .collect();
+                    if fresh || copies != diffed {
+                        diffed = copies;
+                        let diffs = chat::diffs(&store, &chat.id);
+                        let diffs = if diffs.is_empty() { "No tracked changes left to undo." } else { &diffs };
+                        let buffer = view.buffer();
+                        buffer.set_text(diffs);
                         crate::ui::colour_diff(&buffer);
                         state.borrow_mut().shown_blocks.clear();
                         true
@@ -1443,11 +1674,11 @@ pub fn build(
                     }
                 }
                 (Some(_), false) => {
-                    if fresh {
-                        show_blocks(&view, &talk, &state);
+                    if fresh || moved {
+                        show_blocks(&view, &talk[first..], &state);
                         true
                     } else {
-                        update_blocks(&view, &talk, &state)
+                        talked && update_blocks(&view, &talk[first..], &state)
                     }
                 }
                 (None, _) => {
@@ -1458,6 +1689,7 @@ pub fn build(
                     fresh
                 }
             };
+            state.borrow_mut().talk = talk;
             state.borrow_mut().shown = Some(showing);
             let done = chat.as_ref().is_some_and(|c| {
                 let answered = !busy && replying.as_ref() == Some(&c.id);
@@ -1469,10 +1701,17 @@ pub fn build(
             });
             replying = chat.as_ref().filter(|_| busy).map(|c| c.id.clone());
             if !showing_changes && (changed || done) {
-                let bottom = done || (busy && follow.is_active());
+                // A chat opens at its newest message. While an answer is written, one who scrolled up is left there.
+                if fresh {
+                    end.reached.set(true);
+                }
+                let must = done || fresh;
+                let bottom = !wants_earlier && (must || moved || (busy && follow.is_active() && end.reached.get()));
+                // Earlier messages come in above what is being read.
+                let below = wants_earlier.then(|| adjustment.upper() - position);
                 // GTK recalculates wrapped line heights during layout, after idle callbacks.
-                let frames = std::cell::Cell::new(0);
-                let previous = std::cell::Cell::new(-1.);
+                let frames = Cell::new(0);
+                let previous = Cell::new(-1.);
                 let (hand, touched, follow) = (scrolled.clone(), scrolled.get(), follow.clone());
                 view.add_tick_callback(move |_, _| {
                     frames.set(frames.get() + 1);
@@ -1481,11 +1720,15 @@ pub fn build(
                     }
                     let limit = (adjustment.upper() - adjustment.page_size()).max(0.0);
                     // The owner scrolled or switched following off meanwhile: that counts.
-                    if hand.get() != touched || (bottom && !done && !follow.is_active()) {
+                    if hand.get() != touched || (bottom && !must && !moved && !follow.is_active()) {
                         return glib::ControlFlow::Break;
                     }
                     if previous.replace(limit) != limit {
-                        adjustment.set_value(if bottom { limit } else { position.min(limit) });
+                        adjustment.set_value(match below {
+                            Some(below) => adjustment.upper() - below,
+                            None if bottom => limit,
+                            None => position.min(limit),
+                        });
                     }
                     if frames.get() < 8 {
                         return glib::ControlFlow::Continue;
@@ -1548,11 +1791,11 @@ pub fn build(
     ChatPage { root, open, refresh_providers, follow, composer }
 }
 
-type Scrolled = Rc<std::cell::Cell<u64>>;
+type Scrolled = Rc<Cell<u64>>;
 
 /// Counts the owner's own scrolling (wheel, touchpad, scrollbar), so that nothing moves the view under their hand.
 fn scrolls_by_hand(transcript: &gtk::ScrolledWindow) -> Scrolled {
-    let count = Rc::new(std::cell::Cell::new(0));
+    let count = Rc::new(Cell::new(0));
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     let hand = Rc::clone(&count);
@@ -1573,33 +1816,84 @@ fn scrolls_by_hand(transcript: &gtk::ScrolledWindow) -> Scrolled {
     count
 }
 
+type Watch = Box<dyn Fn(&gtk::Adjustment, bool)>;
+
+/// Whether the conversation is being read at its end, and the way back there.
+struct End {
+    transcript: glib::WeakRef<gtk::ScrolledWindow>,
+    reached: Cell<bool>,
+    room: Cell<f64>,
+    seen: Cell<u64>,
+    scrolled: Scrolled,
+    watch: RefCell<Option<Watch>>,
+    telling: Cell<bool>,
+}
+
+impl End {
+    fn is_here(place: &gtk::Adjustment) -> bool {
+        place.value() + place.page_size() >= place.upper() - 2.
+    }
+
+    /// After the layout that is going on now, unless the owner scrolls first.
+    fn go(&self) {
+        let (transcript, hand, touched) = (self.transcript.clone(), self.scrolled.clone(), self.scrolled.get());
+        glib::idle_add_local_once(move || {
+            if let Some(place) = transcript.upgrade().map(|transcript| transcript.vadjustment())
+                && hand.get() == touched
+            {
+                place.set_value(place.upper() - place.page_size());
+            }
+        });
+    }
+
+    /// The owner asked for the end: go there and stay while GTK still corrects the heights of lines it had not laid
+    /// out, unless the owner scrolls again.
+    fn skip(self: &Rc<Self>) {
+        let Some(transcript) = self.transcript.upgrade() else { return };
+        // Whatever was still holding another place gives way.
+        self.scrolled.set(self.scrolled.get() + 1);
+        self.seen.set(self.scrolled.get());
+        let (end, touched, calm) = (Rc::clone(self), self.scrolled.get(), Cell::new(0));
+        transcript.add_tick_callback(move |transcript, _| {
+            if end.scrolled.get() != touched {
+                return glib::ControlFlow::Break;
+            }
+            let place = transcript.vadjustment();
+            end.reached.set(true);
+            calm.set(if Self::is_here(&place) { calm.get() + 1 } else { 0 });
+            place.set_value(place.upper() - place.page_size());
+            if calm.get() < 8 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+        });
+        transcript.queue_draw();
+    }
+
+    /// Call `watch` after the place, or what there is to scroll, has changed.
+    fn watch(&self, watch: impl Fn(&gtk::Adjustment, bool) + 'static) {
+        self.watch.replace(Some(Box::new(watch)));
+    }
+
+    /// Never during a layout, where nothing may be shown or hidden.
+    fn tell(self: &Rc<Self>) {
+        if self.telling.replace(true) {
+            return;
+        }
+        let end = Rc::clone(self);
+        glib::idle_add_local_once(move || {
+            end.telling.set(false);
+            if let (Some(transcript), Some(watch)) = (end.transcript.upgrade(), end.watch.borrow().as_ref()) {
+                watch(&transcript.vadjustment(), end.reached.get());
+            }
+        });
+    }
+}
+
 /// A conversation read at its end stays there when the message box or the tool tree takes room from it and, while an
 /// answer is followed, also when text arrives or GTK corrects its line heights later. Scrolling away ends it.
-fn stay_at_the_end(transcript: &gtk::ScrolledWindow, scrolled: &Scrolled, followed: impl Fn() -> bool + 'static) {
-    use std::cell::Cell;
-    struct End {
-        transcript: glib::WeakRef<gtk::ScrolledWindow>,
-        reached: Cell<bool>,
-        room: Cell<f64>,
-        seen: Cell<u64>,
-        scrolled: Scrolled,
-    }
-    impl End {
-        fn is_here(place: &gtk::Adjustment) -> bool {
-            place.value() + place.page_size() >= place.upper() - 2.
-        }
-        /// After the layout that is going on now, unless the owner scrolls first.
-        fn go(&self) {
-            let (transcript, hand, touched) = (self.transcript.clone(), self.scrolled.clone(), self.scrolled.get());
-            glib::idle_add_local_once(move || {
-                if let Some(place) = transcript.upgrade().map(|transcript| transcript.vadjustment())
-                    && hand.get() == touched
-                {
-                    place.set_value(place.upper() - place.page_size());
-                }
-            });
-        }
-    }
+fn stay_at_the_end(
+    transcript: &gtk::ScrolledWindow,
+    scrolled: &Scrolled,
+    followed: impl Fn() -> bool + 'static,
+) -> Rc<End> {
     let place = transcript.vadjustment();
     let end = Rc::new(End {
         transcript: transcript.downgrade(),
@@ -1607,6 +1901,8 @@ fn stay_at_the_end(transcript: &gtk::ScrolledWindow, scrolled: &Scrolled, follow
         room: Cell::new(0.),
         seen: Cell::new(0),
         scrolled: scrolled.clone(),
+        watch: RefCell::default(),
+        telling: Cell::default(),
     });
     let followed = Rc::new(followed);
     let (state, follows) = (Rc::clone(&end), Rc::clone(&followed));
@@ -1616,18 +1912,22 @@ fn stay_at_the_end(transcript: &gtk::ScrolledWindow, scrolled: &Scrolled, follow
         if End::is_here(place) || by_hand || !follows() {
             state.reached.set(End::is_here(place));
         }
+        state.tell();
     });
+    let state = Rc::clone(&end);
     place.connect_changed(move |place| {
         // GTK reports a change of size with every layout, also when it is the same.
-        let resized = end.room.replace(place.page_size()) != place.page_size();
+        let resized = state.room.replace(place.page_size()) != place.page_size();
         if End::is_here(place) {
-            end.reached.set(true);
-        } else if end.reached.get() && (resized || followed()) {
-            end.go();
+            state.reached.set(true);
+        } else if state.reached.get() && (resized || followed()) {
+            state.go();
         } else {
-            end.reached.set(false);
+            state.reached.set(false);
         }
+        state.tell();
     });
+    end
 }
 
 /// How long after the window opens cut-off answers are continued (the session's services are up by then).
@@ -1678,6 +1978,48 @@ fn spawn_worker(store: &Path, id: &str, turn: u32) -> anyhow::Result<Child> {
 mod tests {
     use super::*;
     use asscode_context::read::{LoadedFile, Report};
+
+    #[test]
+    fn a_long_conversation_is_laid_out_from_a_message_near_its_end() {
+        assert_eq!(window_start(&[]), 0);
+        let mut talk = Vec::new();
+        for n in 0..100 {
+            talk.push(Block::Name(format!("You {n}")));
+            talk.push(Block::Text("x".repeat(4000)));
+        }
+        assert_eq!(window_start(&talk[..4]), 0, "a short chat is shown whole");
+        let first = window_start(&talk);
+        assert!((170..190).contains(&first) && matches!(talk[first], Block::Name(_)), "{first}");
+        let earlier = window_start(&talk[..first]);
+        assert!(earlier < first && matches!(talk[earlier], Block::Name(_)));
+        // One endless answer is not laid out whole either.
+        let mut long = vec![Block::Name("Claude".into())];
+        long.extend((0..500).map(|_| Block::Text("y".repeat(1000))));
+        assert!(window_start(&long) > 400);
+    }
+
+    #[test]
+    fn a_conversation_is_read_again_only_when_something_was_written() {
+        let store = tempfile::tempdir().unwrap();
+        let made = chat::create(store.path(), Provider::Claude, None, None).unwrap();
+        let dir = store.path().join("chats").join(&made.id);
+        std::fs::create_dir_all(dir.join("turns/1")).unwrap();
+        std::fs::write(dir.join("turns/1/stream.txt"), "One.").unwrap();
+        let said = |text: &str, turn| {
+            serde_json::to_string(&chat::Message { role: "model".into(), text: text.into(), time: 0, turn }).unwrap()
+                + "\n"
+        };
+        std::fs::write(dir.join("messages.jsonl"), said("One.", Some(1))).unwrap();
+        let mut reading = Reading::default();
+        let has = |blocks: Option<Vec<Block>>, text: &str| blocks.unwrap().contains(&Block::Text(text.into()));
+        assert!(has(reading.read(store.path(), &made), "One."));
+        assert!(reading.read(store.path(), &made).is_none(), "nothing new");
+        std::fs::write(dir.join("turns/1/stream.txt"), "One, corrected.").unwrap();
+        assert!(has(reading.read(store.path(), &made), "One, corrected."));
+        std::fs::write(dir.join("messages.jsonl"), said("One.", Some(1)) + &said("Two.", None)).unwrap();
+        assert!(has(reading.read(store.path(), &made), "Two."));
+        assert!(reading.read(store.path(), &made).is_none());
+    }
 
     #[test]
     fn only_a_refused_message_goes_back_into_the_box() {
