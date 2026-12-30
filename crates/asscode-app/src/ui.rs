@@ -2255,6 +2255,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         repository.set_text("");
     });
     win.set_child(Some(&shell));
+    crate::layout::wrap_labels(shell.upcast_ref());
 
     let widgets = Widgets {
         list,

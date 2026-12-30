@@ -2551,3 +2551,88 @@ fn decisions_together() {
     assert_eq!(questions::take_answer(&store, &id).unwrap().chosen, ["1"]);
     main.close();
 }
+
+/// Prints every widget whose smallest possible width is at least 200 px, with its name and classes (diagnostic for
+/// the narrowing test): the widgets that hold the window wide.
+fn print_wide(root: &gtk::Widget, depth: usize) {
+    let min = root.measure(gtk::Orientation::Horizontal, -1).0;
+    if min < 200 {
+        return;
+    }
+    println!(
+        "WIDE {min:>5} px {}{} name={:?} classes={:?}",
+        "  ".repeat(depth),
+        root.type_().name(),
+        root.widget_name(),
+        root.css_classes()
+    );
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        print_wide(&widget, depth + 1);
+        child = widget.next_sibling();
+    }
+}
+
+/// First widget with this CSS class, searching the children below `root` (code blocks sit inside the message text).
+fn find_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+    if root.has_css_class(class) {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_class(&widget, class) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// A code block in a chat must not hold the window wide: the owner could not tile the window narrower (30 December
+/// 2026, "the rigid chat boxes"). The window's smallest possible width is measured after the layout has settled.
+#[test]
+#[ignore = "isolated GTK display"]
+fn code_block_lets_the_window_narrow() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("code_block_lets_the_window_narrow") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let made = chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
+    let folder = store.join("chats").join(&made.id);
+    let code = "```bash\nmake part-one-with-a-long-name --flag-one --flag-two --flag-three --flag-four --flag-five\n```";
+    let you = chat::Message { role: "you".into(), text: "Show me the command".into(), time: 1_797_070_003, turn: None };
+    let model = chat::Message {
+        role: "model".into(),
+        text: format!("Run this:\n\n{code}\n\nDone."),
+        time: 1_797_070_004,
+        turn: Some(1),
+    };
+    let log: String = [you, model].iter().map(|m| serde_json::to_string(m).unwrap() + "\n").collect();
+    fs::write(folder.join("messages.jsonl"), log).unwrap();
+    chat::save_tabs(&store, std::slice::from_ref(&made.id)).unwrap();
+    chat::save_focus(&store, Some(&made.id)).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    wait_for(|| find_class(&root, "code-block").is_some_and(|block| block.is_mapped()));
+    let since = Instant::now();
+    wait_for(|| since.elapsed().as_millis() >= 1500);
+    let (narrowest, _, _, _) = win.measure(gtk::Orientation::Horizontal, -1);
+    let block = find_class(&root, "code-block").unwrap();
+    println!("CODE BOX {} px (minimum {} px)", block.width(), block.measure(gtk::Orientation::Horizontal, -1).0);
+    print_wide(&root, 0);
+    println!("NARROWEST window {narrowest} px");
+    assert!(narrowest <= 700, "the window can be made narrower than 700 px: smallest {narrowest} px");
+    // The code box follows the message text, which is as wide as the chat allows.
+    let text_view = block.parent().expect("a code block sits in the message text");
+    assert!(block.width() <= text_view.width(), "code box {} px wider than its text {} px", block.width(), text_view.width());
+    win.close();
+}

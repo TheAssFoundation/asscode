@@ -1,5 +1,6 @@
 use anyhow::Result;
 use gtk::gdk;
+use gtk::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -93,6 +94,23 @@ pub fn repair_theme(display: &gdk::Display) {
          #chat-hint { padding: 4px 12px; }",
     );
     gtk::style_context_add_provider_for_display(display, &parts, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+}
+
+/// Labels wrap when the window is narrower than their text, and a long word breaks across lines (owner, 30 December
+/// 2026: the window could not be tiled narrower, one unwrapped label needed 440 px). A label cut with "..." keeps its
+/// cut. Without this, the window's smallest width is the width of the longest label on every page.
+pub fn wrap_labels(root: &gtk::Widget) {
+    if let Some(label) = root.downcast_ref::<gtk::Label>() {
+        if label.ellipsize() == gtk::pango::EllipsizeMode::None {
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        }
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        wrap_labels(&widget);
+        child = widget.next_sibling();
+    }
 }
 
 pub fn install_fallback_icons(display: &gdk::Display) {
