@@ -539,3 +539,9 @@ Released 1.0.26-1. Source cbeeb3b passed CI, packaging commit 088219f with tag v
 - Fix: layout::wrap_labels (ui.rs calls it once after the content is set): labels not cut with an ellipsis wrap, long words break (owner's choice). Test ui::tests::code_block_lets_the_window_narrow: fails before (771 px), passes after (562 px, code box inside its text).
 - Build: /ram/acbuild.sh (network on) then /ram/acrun.sh TEST LOG (private_net on; the two steps must be separate calls: no network inside a private_net call, and the display needs private_net). Full GUI run: 12 pass, 6 fail; 3 pass alone, 2 need a machine-id file, 1 (desktop_commits_real_operator_actions) fails the same without this change.
 - Committed locally 17831d0 on bundled-decisions, not pushed. Not installed: AssCode 1.0.48-1 is still the installed program. Owed: a package (version to decide), install, owner's look at a tiled window; labels created later (chat tabs, dialogs) are not covered by the one-time pass.
+
+## 2026-12-30 (AssCode chat): 1.0.49-1 packaged with the window-narrowing fix (AC-52)
+- Commits (local, not pushed): 17831d0 the fix and its test, 54a1f7c version bump 1.0.49-1 (Cargo.toml, Cargo.lock, packaging/aur/PKGBUILD).
+- Package: dist/asscode-1.0.49-1-x86_64.pkg.tar.zst (sha256 87cade3254b1429e…), built by dist/v1049/build.sh from the committed tree; metadata checked (asscode 1.0.49-1).
+- Not verified: the packaged program's own tool check (bwrap nesting limit in the build sandbox); the tiled window on the owner's screen.
+- Next: owner runs `bash ~/Documents/asscode/dist/v1049/install.sh` (pkexec; restarts AssCode), then drags the window narrow with a code block in the chat.
