@@ -9,7 +9,7 @@ mod tool_tree;
 use asscode_core::chat;
 use asscode_providers::{Provider, Status};
 use chat::attachment::Attachment;
-use gtk::{gio, glib, prelude::*};
+use gtk::{gio, glib, pango, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -575,14 +575,40 @@ pub fn build(
 
     // Tabs, New chat, Open chat.
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // min content width 0: the row may be narrower than its tabs; a longer row scrolls instead of pushing the buttons.
     let tab_scroll = gtk::ScrolledWindow::builder()
         .hexpand(true)
+        .min_content_width(0)
         .vscrollbar_policy(gtk::PolicyType::Never)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .hscrollbar_policy(gtk::PolicyType::External)
         .build();
     let tab_strip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     tab_strip.set_widget_name("chat-tabs");
     tab_scroll.set_child(Some(&tab_strip));
+    // The scrollbar sits in its own row under the tabs and shows only while they overflow, so it never covers a tab.
+    let tab_bar = gtk::Scrollbar::new(gtk::Orientation::Horizontal, Some(&tab_scroll.hadjustment()));
+    tab_bar.set_widget_name("chat-tabs-bar");
+    // A scrolled holder keeps the bar's own width out of the row's size; the holder is hidden with the bar.
+    let tab_bar_row = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .hexpand(true)
+        .build();
+    tab_bar_row.set_child(Some(&tab_bar));
+    tab_bar_row.set_visible(false);
+    {
+        let bar = tab_bar.clone();
+        let row = tab_bar_row.clone();
+        tab_scroll.hadjustment().connect_notify_local(None, move |adj, _| {
+            let overflow = adj.upper() > adj.page_size() + 1.0;
+            row.set_visible(overflow);
+            bar.set_visible(overflow);
+        });
+    }
+    let tab_column = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    tab_column.set_hexpand(true);
+    tab_column.append(&tab_scroll);
+    tab_column.append(&tab_bar_row);
     let new_chat = gtk::Button::with_label("+ New chat");
     new_chat.set_widget_name("new-chat");
     new_chat.add_css_class("suggested-action");
@@ -590,10 +616,25 @@ pub fn build(
     let open_chat = gtk::DropDown::builder().model(&past).build();
     open_chat.set_widget_name("open-chat");
     open_chat.set_tooltip_text(Some("Every chat you have had, newest first; pick one to open it in a tab"));
-    top.append(&tab_scroll);
-    top.append(&new_chat);
-    top.append(&open_chat);
+    // The two buttons take their natural width in their own box; only the tab column gives way when the row is full.
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    actions.append(&new_chat);
+    actions.append(&open_chat);
+    top.append(&tab_column);
     inner.append(&top);
+    // The active session's full title, on its own line above the chat.
+    let title_line = gtk::Label::new(None);
+    title_line.set_widget_name("chat-title");
+    title_line.set_xalign(0.0);
+    title_line.set_ellipsize(pango::EllipsizeMode::End);
+    title_line.set_max_width_chars(48);
+    title_line.add_css_class("dim-label");
+    // The title row: the session title, and the New chat and Open chat buttons on the right.
+    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    title_line.set_hexpand(true);
+    title_row.append(&title_line);
+    title_row.append(&actions);
+    inner.append(&title_row);
 
     // Setup for a new chat (provider, model, tools); a fixed description once the chat has started.
     let setup = gtk::Box::new(gtk::Orientation::Horizontal, 7);
@@ -900,6 +941,7 @@ pub fn build(
         let state = Rc::clone(&state);
         let store = store.clone();
         let tab_strip = tab_strip.clone();
+        let title_line = title_line.clone();
         let past = past.clone();
         let open_chat = open_chat.clone();
         let rebuild = Rc::clone(&rebuild);
@@ -941,20 +983,28 @@ pub fn build(
                         chat::load(&store, id).map(|chat| chat.title).unwrap_or_else(|_| "Missing chat".into())
                     }
                 };
-                let short: String = if title.chars().count() > 36 {
-                    format!("{}…", title.chars().take(35).collect::<String>())
-                } else {
-                    title.clone()
-                };
-                let button = gtk::ToggleButton::with_label(&short);
+                // Pinned-tab size: a fixed width, the title cut with an ellipsis; hover reads the full title.
+                let label = gtk::Label::new(Some(&title));
+                label.set_width_chars(10);
+                label.set_max_width_chars(10);
+                label.set_ellipsize(pango::EllipsizeMode::End);
+                let button = gtk::ToggleButton::new();
+                button.set_child(Some(&label));
                 button.set_tooltip_text(Some(&title));
                 button.set_active(active.as_ref() == Some(tab));
                 button.set_widget_name("chat-tab");
+                // The × is hidden until a right click on the tab shows it.
                 let close = gtk::Button::with_label("×");
                 close.set_tooltip_text(Some("Close this tab (the chat is kept; reopen it from Open chat…)"));
+                close.set_visible(false);
                 let pair = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 pair.append(&button);
                 pair.append(&close);
+                let reveal = gtk::GestureClick::new();
+                reveal.set_button(3);
+                let shown_close = close.clone();
+                reveal.connect_pressed(move |_, _, _, _| shown_close.set_visible(true));
+                pair.add_controller(reveal);
                 tab_strip.append(&pair);
                 let pick = tab.clone();
                 let chosen_state = Rc::clone(&state);
@@ -987,6 +1037,11 @@ pub fn build(
                     }
                 });
             }
+            title_line.set_text(&match &active {
+                Some(Tab::Draft) => "New chat".to_owned(),
+                Some(Tab::Chat(id)) => chat::load(&store, id).map(|chat| chat.title).unwrap_or_else(|_| "Missing chat".into()),
+                None => String::new(),
+            });
             let chats = chat::list(&store);
             let mut items = vec!["Open chat…".to_owned()];
             items.extend(

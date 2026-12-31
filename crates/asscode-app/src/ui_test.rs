@@ -2636,3 +2636,139 @@ fn code_block_lets_the_window_narrow() {
     assert!(block.width() <= text_view.width(), "code box {} px wider than its text {} px", block.width(), text_view.width());
     win.close();
 }
+
+#[test]
+#[ignore = "isolated GTK display"]
+fn session_tabs() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("session_tabs") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let mut ids = Vec::new();
+    for n in 1..=12 {
+        let made = chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
+        let mut saved = chat::load(&store, &made.id).unwrap();
+        saved.title = format!("Session {n}: a long title that would make a gigantic tab without the pinned size");
+        chat::save(&store, &saved).unwrap();
+        ids.push(made.id);
+    }
+    chat::save_tabs(&store, &ids).unwrap();
+    chat::save_focus(&store, Some(&ids[3])).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let strip = widget::<gtk::Box>(&root, "chat-tabs");
+    let title_line = widget::<gtk::Label>(&root, "chat-title");
+    let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    wait_for(|| strip.observe_children().n_items() == 12 && title_line.text().contains("Session 4"));
+    win.set_default_size(1000, 700);
+    wait_for(|| win.width() >= 900);
+    settle(600);
+    // Pinned size: every tab button is the same width, well under the old gigantic label.
+    let mut widths = Vec::new();
+    let mut child = strip.first_child();
+    while let Some(pair) = child {
+        let button = pair.first_child().unwrap().downcast::<gtk::ToggleButton>().unwrap();
+        let close = pair.last_child().unwrap();
+        assert!(!close.is_visible(), "the x must stay hidden until a right click");
+        widths.push(button.width());
+        child = pair.next_sibling();
+    }
+    assert_eq!(widths.len(), 12);
+    // Right click on the first tab shows its x; the hover title is the full session title.
+    let first_pair = strip.first_child().unwrap();
+    let gestures = first_pair.observe_controllers();
+    let mut fired = 0;
+    for i in 0..gestures.n_items() {
+        if let Some(click) = gestures.item(i).and_then(|c| c.downcast::<gtk::GestureClick>().ok()) {
+            click.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+            fired += 1;
+        }
+    }
+    assert_eq!(fired, 1, "the tab has one click gesture");
+    assert!(first_pair.last_child().unwrap().is_visible(), "right click must show the x");
+    let first_button = first_pair.first_child().unwrap().downcast::<gtk::ToggleButton>().unwrap();
+    assert!(first_button.tooltip_text().unwrap_or_default().contains("Session 1"), "hover title");
+    assert!(widths.iter().all(|w| *w == widths[0] && *w <= 200), "tab widths {widths:?}");
+    eprintln!("TABS tab width {} px, 12 tabs", widths[0]);
+    assert!(title_line.text().contains("Session 4"), "title line shows {:?}", title_line.text());
+    if let Some(dir) = &proof {
+        wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join("tabs-wide.png")).is_ok());
+    }
+    // Overflowing tabs: the scrollbar takes its own row and shows, the tabs are not covered.
+    let scroll = strip.ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
+    let adj = scroll.hadjustment();
+    eprintln!("TABS overflow: upper {} page {}", adj.upper(), adj.page_size());
+    assert!(adj.upper() > adj.page_size() + 1.0, "12 tabs should overflow the row");
+    let bar = widget::<gtk::Scrollbar>(&root, "chat-tabs-bar");
+    wait_for(|| bar.is_mapped() && bar.height() > 0);
+    // The bar starts below the tab row, so it cannot cover a tab.
+    let top_of_bar = bar.compute_point(&scroll, &gtk::graphene::Point::new(0.0, 0.0)).unwrap().y();
+    eprintln!("TABS overflow bar: mapped, height {}, top {} below the tab row ({} px)", bar.height(), top_of_bar, scroll.height());
+    assert!(top_of_bar >= scroll.height() as f32 - 0.5, "the scrollbar covers a tab");
+    if let Some(dir) = &proof {
+        wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join("tabs-overflow.png")).is_ok());
+    }
+    win.close();
+}
+
+#[test]
+#[ignore = "isolated GTK display"]
+fn session_tabs_few() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("session_tabs_few") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        let made = chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
+        let mut saved = chat::load(&store, &made.id).unwrap();
+        saved.title = format!("Session {n}");
+        chat::save(&store, &saved).unwrap();
+        ids.push(made.id);
+    }
+    chat::save_tabs(&store, &ids).unwrap();
+    chat::save_focus(&store, Some(&ids[0])).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let strip = widget::<gtk::Box>(&root, "chat-tabs");
+    wait_for(|| strip.observe_children().n_items() == 3);
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    settle(600);
+    let scroll = strip.ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
+    let adj = scroll.hadjustment();
+    eprintln!("TABS few: upper {} page {}", adj.upper(), adj.page_size());
+    assert!(adj.upper() <= adj.page_size() + 1.0, "3 tabs should fit");
+    let bar = widget::<gtk::Scrollbar>(&root, "chat-tabs-bar");
+    eprintln!("TABS few bar: mapped {} height {}", bar.is_mapped(), bar.height());
+    assert!(!bar.is_mapped() && bar.height() == 0, "no scrollbar while the tabs fit");
+    let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
+    if let Some(dir) = &proof {
+        wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join("tabs-few.png")).is_ok());
+    }
+    win.close();
+}
