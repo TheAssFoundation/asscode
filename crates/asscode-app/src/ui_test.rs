@@ -4,6 +4,20 @@ use asscode_store::approvals::Approvals;
 use serde_json::json;
 use std::{fs, time::Instant};
 
+/// A page of the window is shown for a test: a hidden page has no size, and the nav click is not always applied in time.
+fn show_page(root: &gtk::Widget, page: &str) {
+    let stack = widget::<gtk::Box>(root, "chat-tabs")
+        .ancestor(gtk::Stack::static_type())
+        .unwrap()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+    stack.set_visible_child_name(page);
+}
+
+fn show_chat_page(root: &gtk::Widget) {
+    show_page(root, "chat");
+}
+
 fn widget<T: IsA<gtk::Widget> + glib::object::Cast>(root: &gtk::Widget, name: &str) -> T {
     fn find(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
         if root.widget_name() == name {
@@ -118,12 +132,12 @@ fn desktop_commits_real_operator_actions() {
     open(&app, store.clone(), None).unwrap();
     let window = app.active_window().unwrap();
     let root = window.clone().upcast::<gtk::Widget>();
-    // The side-panel button's logo is a picture built into the program, never an icon-theme lookup (a stale icon
-    // cache once left it blank).
-    let logo = widget::<gtk::Button>(&root, "toggle-side-panel").child().unwrap().downcast::<gtk::Image>().unwrap();
+    // The rail's logo is a picture built into the program, never an icon-theme lookup (a stale icon cache once left
+    // it blank).
+    let logo = widget::<gtk::Image>(&root, "rail-logo");
     assert!(
         logo.paintable().is_some_and(|picture| picture.intrinsic_width() > 0),
-        "the logo button shows the built-in logo"
+        "the rail shows the built-in logo"
     );
     let notice = widget::<gtk::Label>(&root, "notice");
     let detail = widget::<gtk::TextView>(&root, "record-detail");
@@ -1334,22 +1348,11 @@ fn desktop_commits_real_operator_actions() {
         let path = PathBuf::from(path);
         wait_for(|| capture_view(&app_window, &app_window, &path).is_ok());
     }
-    // The logo button folds the side panel away and brings it back; the choice is remembered.
-    let toggle = widget::<gtk::Button>(&root, "toggle-side-panel");
+    // The side panel is a permanent narrow icon rail: it is never folded away, and each item names itself on hover.
     widget::<gtk::ToggleButton>(&root, "nav-8").set_active(true);
     wait_for(|| widget::<gtk::ToggleButton>(&root, "nav-0").is_mapped());
-    toggle.emit_clicked();
-    wait_for(|| !widget::<gtk::ToggleButton>(&root, "nav-0").is_mapped());
-    assert!(Layout::load(&store).unwrap().side_panel_hidden);
-    assert_eq!(toggle.tooltip_text().unwrap().as_str(), "Show the side panel (F9)");
-    if let Some(path) = std::env::var_os("ASSCODE_DESKTOP_PROOF_FOLDED") {
-        let app_window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
-        let path = PathBuf::from(path);
-        wait_for(|| capture_view(&app_window, &app_window, &path).is_ok());
-    }
-    toggle.emit_clicked();
-    wait_for(|| widget::<gtk::ToggleButton>(&root, "nav-0").is_mapped());
-    assert!(!Layout::load(&store).unwrap().side_panel_hidden);
+    assert_eq!(widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_CHAT}")).tooltip_text().unwrap().as_str(), "Chat");
+    assert_eq!(widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_SETTINGS}")).tooltip_text().unwrap().as_str(), "Settings");
     if let Some(path) = std::env::var_os("ASSCODE_DESKTOP_PROOF_UNFOLDED") {
         let app_window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
         let path = PathBuf::from(path);
@@ -1874,6 +1877,7 @@ fn text_size_controls() {
     open(&app, store.clone(), None).unwrap();
     let win = app.active_window().unwrap();
     let root = win.clone().upcast::<gtk::Widget>();
+    show_chat_page(&root);
     let proof = std::env::var_os("ASSCODE_TEXT_SIZE_PROOF").map(std::path::PathBuf::from);
     let shoot = |name: &str| {
         if let Some(dir) = &proof {
@@ -1889,6 +1893,7 @@ fn text_size_controls() {
     assert_eq!(settings.gtk_font_name().map(|f| f.to_string()).unwrap_or_default(), base);
     shoot("chat-100.png");
     widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_SETTINGS}")).set_active(true);
+    show_page(&root, "settings");
     let bigger = widget::<gtk::Button>(&root, "text-bigger");
     wait_for(|| bigger.is_mapped());
     bigger.grab_focus();
@@ -1902,8 +1907,10 @@ fn text_size_controls() {
     assert_eq!(crate::layout::Layout::load(&store).unwrap().text_size, Some(160), "saved for the next start");
     shoot("settings-160.png");
     widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_CHAT}")).set_active(true);
+    show_page(&root, "chat");
     shoot("chat-160.png");
     widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_SETTINGS}")).set_active(true);
+    show_page(&root, "settings");
     widget::<gtk::Button>(&root, "text-smaller").emit_clicked();
     wait_for(|| shown.text() == "150 %");
     widget::<gtk::Button>(&root, "text-reset").emit_clicked();
@@ -2352,6 +2359,7 @@ fn status_bar() {
     open(&app, store.clone(), None).unwrap();
     let win = app.active_window().unwrap();
     let root = win.clone().upcast::<gtk::Widget>();
+    show_chat_page(&root);
     let hint = widget::<gtk::Label>(&root, "chat-hint");
     let bar = widget::<gtk::Spinner>(&root, "chat-working");
     let settle = |ms: u128| {
@@ -2615,6 +2623,7 @@ fn code_block_lets_the_window_narrow() {
     open(&app, store.clone(), None).unwrap();
     let win = app.active_window().unwrap();
     let root = win.clone().upcast::<gtk::Widget>();
+    show_chat_page(&root);
     wait_for(|| find_class(&root, "code-block").is_some_and(|block| block.is_mapped()));
     let since = Instant::now();
     wait_for(|| since.elapsed().as_millis() >= 1500);
@@ -2627,6 +2636,56 @@ fn code_block_lets_the_window_narrow() {
     // The code box follows the message text, which is as wide as the chat allows.
     let text_view = block.parent().expect("a code block sits in the message text");
     assert!(block.width() <= text_view.width(), "code box {} px wider than its text {} px", block.width(), text_view.width());
+    win.close();
+}
+
+#[test]
+#[ignore = "isolated GTK display"]
+fn window_fits_a_quarter_screen() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("window_fits_a_quarter_screen") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let mut ids = Vec::new();
+    for _ in 1..=3 {
+        ids.push(chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap().id);
+    }
+    chat::save_tabs(&store, &ids).unwrap();
+    chat::save_focus(&store, Some(&ids[0])).unwrap();
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    // Every page, one after another: the window must be able to shrink to a quarter screen on each of them.
+    // A quarter of a 1440 px screen is 360 px; above that, tiling cuts the window off.
+    let page_stack = widget::<gtk::Box>(&root, "chat-tabs")
+        .ancestor(gtk::Stack::static_type())
+        .unwrap()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+    let mut worst = (0, String::new());
+    for page in ["chat", "browser", "compose", "settings", "memory", "failures", "folders", "github", "usage", "review", "history", "handoffs", "approvals"] {
+        if page_stack.child_by_name(page).is_none() {
+            continue;
+        }
+        page_stack.set_visible_child_name(page);
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= 700);
+        let (narrowest, _, _, _) = win.measure(gtk::Orientation::Horizontal, -1);
+        println!("QUARTER page {page} minimum {narrowest} px");
+        if narrowest > worst.0 {
+            worst = (narrowest, page.to_owned());
+        }
+    }
+    println!("QUARTER widest minimum {} px on page {}", worst.0, worst.1);
+    assert!(worst.0 <= 360, "the window cannot shrink to a quarter screen: page {} needs {} px", worst.1, worst.0);
     win.close();
 }
 
@@ -2658,6 +2717,7 @@ fn session_tabs() {
     open(&app, store.clone(), None).unwrap();
     let win = app.active_window().unwrap();
     let root = win.clone().upcast::<gtk::Widget>();
+    show_chat_page(&root);
     let strip = widget::<gtk::Box>(&root, "chat-tabs");
     let title_line = widget::<gtk::Label>(&root, "chat-title");
     let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
@@ -2748,6 +2808,7 @@ fn session_tabs_few() {
     open(&app, store.clone(), None).unwrap();
     let win = app.active_window().unwrap();
     let root = win.clone().upcast::<gtk::Widget>();
+    show_chat_page(&root);
     let strip = widget::<gtk::Box>(&root, "chat-tabs");
     wait_for(|| strip.observe_children().n_items() == 3);
     let settle = |ms: u128| {

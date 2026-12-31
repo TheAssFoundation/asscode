@@ -346,18 +346,6 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     refresh.set_tooltip_text(Some("Refresh this page"));
     refresh.update_property(&[gtk::accessible::Property::Label("Refresh this page")]);
     refresh.set_widget_name("refresh");
-    // The AssCode logo, as a framed button: folds the side panel away for more room and brings it back.
-    let side_toggle = gtk::Button::new();
-    side_toggle.set_widget_name("toggle-side-panel");
-    side_toggle.add_css_class("logo-button");
-    // Drawn from the logo built into the program (PNG, which GTK decodes itself): an icon-theme lookup can come back
-    // empty (a stale icon cache, a theme without hicolor fallback).
-    let toggle_logo = gtk::Image::from_paintable(Some(
-        &gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../assets/asscode-128.png")))
-            .expect("the built-in logo is a valid PNG"),
-    ));
-    toggle_logo.set_pixel_size(22);
-    side_toggle.set_child(Some(&toggle_logo));
     // While a job or a chat answer is running, a spinner in the page toolbar (hidden when idle).
     let working = gtk::Spinner::new();
     working.set_widget_name("working");
@@ -370,32 +358,44 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
 
     let shell = horizontal(0);
     let sidebar = vertical(8);
-    sidebar.set_width_request(182);
+    // A permanent narrow icon rail: every nav item is an icon with its name as a tooltip.
+    sidebar.set_width_request(56);
+    sidebar.set_halign(gtk::Align::Start);
     sidebar.add_css_class("sidebar");
+    sidebar.add_css_class("rail");
     let side = vertical(8);
-    margins(&side, 14);
+    margins(&side, 6);
     sidebar.append(&side);
-    let identity = horizontal(8);
-    identity.append(&label("AssCode", "detail-title"));
-    side.append(&identity);
-    side.append(&label("LOCAL WORKSPACE", "eyebrow"));
+    // The logo is a picture only; the side panel is no longer hidden or shown.
+    let rail_logo = gtk::Image::from_paintable(Some(
+        &gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../assets/asscode-128.png")))
+            .expect("the built-in logo is a valid PNG"),
+    ));
+    rail_logo.set_pixel_size(30);
+    rail_logo.set_widget_name("rail-logo");
+    rail_logo.set_tooltip_text(Some("AssCode"));
+    side.append(&rail_logo);
     let mut nav = Vec::new();
     let mut nav_pages = Vec::new();
-    for (page, name) in [
-        (PAGE_CHAT, "Chat"),
-        (PAGE_QUEUE, "Work queue"),
-        (PAGE_REVIEW, "Review"),
-        (PAGE_HISTORY, "History"),
-        (1, "Handoffs"),
-        (2, "Approvals"),
-        (3, "Folders"),
-        (PAGE_GITHUB, "GitHub"),
-        (PAGE_MEMORY, "Memory"),
-        (PAGE_FAILURES, "Failures"),
-        (PAGE_USAGE, "Usage"),
-        (PAGE_SETTINGS, "Settings"),
+    for (page, name, icon) in [
+        (PAGE_CHAT, "Chat", "chat-message-new-symbolic"),
+        (PAGE_QUEUE, "Work queue", "view-list-symbolic"),
+        (PAGE_REVIEW, "Review", "document-edit-symbolic"),
+        (PAGE_HISTORY, "History", "document-open-recent-symbolic"),
+        (1, "Handoffs", "emblem-shared-symbolic"),
+        (2, "Approvals", "emblem-default-symbolic"),
+        (3, "Folders", "folder-symbolic"),
+        (PAGE_GITHUB, "GitHub", "applications-internet-symbolic"),
+        (PAGE_MEMORY, "Memory", "accessories-dictionary-symbolic"),
+        (PAGE_FAILURES, "Failures", "dialog-warning-symbolic"),
+        (PAGE_USAGE, "Usage", "utilities-system-monitor-symbolic"),
+        (PAGE_SETTINGS, "Settings", "emblem-system-symbolic"),
     ] {
-        let item = gtk::ToggleButton::with_label(name);
+        let item = gtk::ToggleButton::new();
+        item.set_child(Some(&gtk::Image::from_icon_name(icon)));
+        item.set_tooltip_text(Some(name));
+        item.update_property(&[gtk::accessible::Property::Label(name)]);
+        item.add_css_class("rail-item");
         item.set_widget_name(&format!("nav-{page}"));
         nav_pages.push(page);
         if let Some(first) = nav.first() {
@@ -407,12 +407,16 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     spacer.set_vexpand(true);
     side.append(&spacer);
+    // The rail has no room for text: the supervisor state and provider summary are kept as hidden labels (tests and
+    // the Settings page read them); the button shows the state as its icon and tooltip.
     let service_state = label("Supervisor stopped", "muted");
-    let service = gtk::Button::with_label("Start supervisor");
-    side.append(&service_state);
+    service_state.set_visible(false);
+    let service = gtk::Button::from_icon_name("media-playback-start-symbolic");
+    service.set_tooltip_text(Some("Start supervisor"));
     side.append(&service);
     let provider_summary = label("Finding providers…", "muted");
     provider_summary.set_widget_name("provider-summary");
+    provider_summary.set_visible(false);
     side.append(&provider_summary);
     let side_meters = vertical(6);
     side_meters.set_widget_name("side-meters");
@@ -428,77 +432,12 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         side_meters.set_cursor_from_name(Some("pointer"));
     }
     shell.append(&sidebar);
-    {
-        let show = {
-            let sidebar = sidebar.clone();
-            let side_toggle = side_toggle.clone();
-            move |hidden: bool| {
-                sidebar.set_visible(!hidden);
-                side_toggle.set_tooltip_text(Some(if hidden {
-                    "Show the side panel (F9)"
-                } else {
-                    "Hide the side panel for more room (F9)"
-                }));
-                side_toggle.update_property(&[gtk::accessible::Property::Label(if hidden {
-                    "Show the side panel"
-                } else {
-                    "Hide the side panel"
-                })]);
-            }
-        };
-        show(layout.borrow().side_panel_hidden);
-        // A window at half the screen's width or narrower hides the side panel by itself, and shows it again when wider.
-        // The panel the owner chose (F9) is kept for when the window is wide.
-        {
-            let show_auto = show.clone();
-            let fit_layout = Rc::clone(&layout);
-            let win_tick = win.clone();
-            let narrow_now: Cell<Option<bool>> = Cell::new(None);
-            win.add_tick_callback(move |_, _| {
-                if win_tick.width() <= 0 {
-                    return glib::ControlFlow::Continue;
-                }
-                let Some(surface) = gtk::prelude::NativeExt::surface(&win_tick) else {
-                    return glib::ControlFlow::Continue;
-                };
-                let Some(monitor) = surface.display().monitor_at_surface(&surface) else {
-                    return glib::ControlFlow::Continue;
-                };
-                let narrow = win_tick.width() * 2 <= monitor.geometry().width();
-                if narrow_now.get() != Some(narrow) {
-                    narrow_now.set(Some(narrow));
-                    show_auto(narrow || fit_layout.borrow().side_panel_hidden);
-                }
-                glib::ControlFlow::Continue
-            });
-        }
-        let layout = Rc::clone(&layout);
-        let store = store.clone();
-        side_toggle.connect_clicked(move |_| {
-            let hidden = !layout.borrow().side_panel_hidden;
-            layout.borrow_mut().side_panel_hidden = hidden;
-            show(hidden);
-            let _ = layout.borrow().save(&store);
-        });
-        let keys = gtk::ShortcutController::new();
-        keys.set_scope(gtk::ShortcutScope::Global);
-        let target = side_toggle.clone();
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("F9"),
-            Some(gtk::CallbackAction::new(move |_, _| {
-                target.emit_clicked();
-                glib::Propagation::Stop
-            })),
-        ));
-        win.add_controller(keys);
-    }
 
     let content = vertical(10);
     content.set_hexpand(true);
     margins(&content, 16);
     shell.append(&content);
     let heading_line = horizontal(8);
-    heading_line.append(&side_toggle);
     let heading = label("Work queue", "heading");
     heading.set_hexpand(true);
     heading_line.append(&heading);
@@ -525,22 +464,24 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     let store_path = label(&format!("Local store: {}", store.display()), "muted");
     store_path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
 
-    let stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    // Each page sizes itself: a window narrower than the widest page still fits the visible one.
+    let stack = gtk::Stack::builder().hexpand(true).vexpand(true).hhomogeneous(false).build();
     content.append(&stack);
     content.append(&notice);
     content.append(&store_path);
 
-    // The divider between the list and the details can be dragged; the list never gets narrower than 246 px.
+    // The divider between the list and the details can be dragged. Both sides may shrink, so a narrow window (a tile)
+    // never needs more than the list's own 160 px minimum.
     let work = gtk::Paned::new(gtk::Orientation::Horizontal);
     work.set_resize_start_child(false);
-    work.set_shrink_start_child(false);
+    work.set_shrink_start_child(true);
     work.set_resize_end_child(true);
-    work.set_shrink_end_child(false);
+    work.set_shrink_end_child(true);
     stack.add_named(&work, Some("browser"));
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
     list.set_widget_name("records");
     let scroll = gtk::ScrolledWindow::builder()
-        .width_request(246)
+        .width_request(160)
         .child(&list)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -842,10 +783,12 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     // Settings: everything off until the owner switches it on; read again whenever the page is shown.
     let settings_view = vertical(10);
     margins(&settings_view, 17);
-    // Settings scroll: the page is longer than a small window.
+    // Settings scroll: the page is longer, and wider, than a small window. It scrolls sideways rather than setting
+    // the window's minimum width.
     let settings_scroll = gtk::ScrolledWindow::builder()
         .child(&settings_view)
-        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_width(0)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vexpand(true)
         .build();
     stack.add_named(&settings_scroll, Some("settings"));
@@ -2627,14 +2570,20 @@ impl Widgets {
             buffer.set_text(&view.detail);
             colour_diff(&buffer);
         }
-        self.service.set_label(if view.online { "Stop supervisor" } else { "Start supervisor" });
-        self.service_state.set_text(if view.online {
+        let state_text = if view.online {
             "Supervisor online"
         } else if starting {
             "Supervisor starting"
         } else {
             "Supervisor stopped"
-        });
+        };
+        self.service.set_icon_name(if view.online { "media-playback-stop-symbolic" } else { "media-playback-start-symbolic" });
+        self.service.set_tooltip_text(Some(&format!(
+            "{} — click to {}",
+            state_text,
+            if view.online { "stop" } else { "start" }
+        )));
+        self.service_state.set_text(state_text);
         let heading = match control.page {
             PAGE_QUEUE | PAGE_REVIEW | PAGE_HISTORY => {
                 format!("{} running  •  {} queued  •  {} need you in Review", view.running, view.queued, view.review)

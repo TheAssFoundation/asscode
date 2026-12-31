@@ -617,7 +617,7 @@ pub fn build(
     tab_column.set_hexpand(true);
     tab_column.append(&tab_scroll);
     tab_column.append(&tab_bar_row);
-    let new_chat = gtk::Button::with_label("+ New chat");
+    let new_chat = icon_button("list-add-symbolic", "New chat in a new tab");
     new_chat.set_widget_name("new-chat");
     new_chat.add_css_class("suggested-action");
     let past = gtk::StringList::new(&["Open chat…"]);
