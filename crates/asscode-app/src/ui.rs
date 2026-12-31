@@ -342,7 +342,9 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         .default_height(738)
         .icon_name(APP_ID)
         .build();
-    let refresh = gtk::Button::with_label("Refresh");
+    let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+    refresh.set_tooltip_text(Some("Refresh this page"));
+    refresh.update_property(&[gtk::accessible::Property::Label("Refresh this page")]);
     refresh.set_widget_name("refresh");
     // The AssCode logo, as a framed button: folds the side panel away for more room and brings it back.
     let side_toggle = gtk::Button::new();
