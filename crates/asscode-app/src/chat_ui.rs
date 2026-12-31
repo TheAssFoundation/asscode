@@ -10,6 +10,14 @@ use asscode_core::chat;
 use asscode_providers::{Provider, Status};
 use chat::attachment::Attachment;
 use gtk::{gio, glib, pango, prelude::*};
+
+/// A button that shows only its icon; the tooltip says what it does and is its accessible name too.
+fn icon_button(icon: &str, tip: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.set_tooltip_text(Some(tip));
+    button.update_property(&[gtk::accessible::Property::Label(tip)]);
+    button
+}
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -738,94 +746,45 @@ pub fn build(
     inner.append(&composer.handle);
     let tray = attachments::Tray::new(&state, &notice, &parent, &inner, composer.widget(), &input);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let send = gtk::Button::with_label("Send");
+    // Icon-only buttons: each tooltip says what the button does, and it is the accessible name too.
+    let send = icon_button("mail-send-symbolic", "Send (Ctrl+Enter)");
     send.set_widget_name("chat-send");
     send.add_css_class("suggested-action");
-    send.set_tooltip_text(Some("Send (Ctrl+Enter)"));
-    let stop = gtk::Button::with_label("Stop");
+    let stop = icon_button("media-playback-stop-symbolic", "Stop the answer");
     stop.set_widget_name("chat-stop");
-    let recover = gtk::Button::with_label("Load queued");
+    let recover = icon_button("document-open-symbolic", "Load the queued messages back into the box");
     recover.set_visible(false);
-    let changes = gtk::ToggleButton::with_label("Show file changes");
+    let changes = gtk::ToggleButton::new();
+    changes.set_child(Some(&gtk::Image::from_icon_name("view-dual-symbolic")));
+    changes.set_tooltip_text(Some("Show file changes"));
     changes.set_widget_name("chat-changes");
-    let review = gtk::Button::with_label("Next agent");
+    let review = icon_button("go-next-symbolic", "Next agent: hand this chat to a fresh agent");
     review.set_widget_name("chat-review");
-    let evidence = gtk::Button::with_label("Open evidence page");
-    evidence.set_widget_name("chat-evidence");
-    evidence.set_tooltip_text(Some(
+    let evidence = icon_button(
+        "x-office-document-symbolic",
         "The whole chat with tool calls and tracked changes as one HTML page, opened in your browser",
-    ));
-    let videos = gtk::Button::with_label("Open videos");
+    );
+    evidence.set_widget_name("chat-evidence");
+    let videos = icon_button("video-x-generic-symbolic", "Play the videos this chat made in your system video player");
     videos.set_widget_name("chat-videos");
-    videos.set_tooltip_text(Some("Play the videos this chat made in your system video player"));
-    let undo = gtk::Button::with_label("Undo file changes");
+    let undo = icon_button("edit-undo-symbolic", "Undo file changes");
     undo.set_widget_name("chat-undo");
     undo.add_css_class("destructive-action");
     let hint = label("Ctrl+Enter sends.", "muted");
     hint.set_widget_name("chat-hint");
-    // The status words stand inside a bar that moves while this chat is working (owner, 29 December 2026: "i want the
-    // bar around the status text"). The words are the child and the bar lies over them, see-through, so it is exactly
-    // as large as the words, also when they wrap or the text size changes. Idle, the bar is not drawn.
-    // Drawn here: GTK's own progress bar keeps its thin strip however tall it is made, and would sit above the words.
-    let working = gtk::DrawingArea::new();
+    // While this chat answers, a spinner stands beside the status words.
+    let working = gtk::Spinner::new();
     working.set_widget_name("chat-working");
-    working.set_opacity(0.0);
-    working.set_can_target(false);
-    let phase = Rc::new(Cell::new(0.0_f64));
-    {
-        let phase = Rc::clone(&phase);
-        working.set_draw_func(move |area, cr, width, height| {
-            let (width, height) = (f64::from(width), f64::from(height));
-            let outline = |x: f64, w: f64| {
-                let (y, h) = (0.5, height - 1.0);
-                let r = 8.0_f64.min(h / 2.0).min(w / 2.0);
-                cr.new_sub_path();
-                cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
-                cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
-                cr.arc(x + r, y + h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-                cr.arc(x + r, y + r, r, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
-                cr.close_path();
-            };
-            let ink = area.color();
-            let (red, green, blue) = (f64::from(ink.red()), f64::from(ink.green()), f64::from(ink.blue()));
-            outline(0.5, width - 1.0);
-            cr.set_source_rgba(red, green, blue, 0.06);
-            let _ = cr.fill_preserve();
-            cr.set_source_rgba(red, green, blue, 0.3);
-            cr.set_line_width(1.0);
-            let _ = cr.stroke();
-            // The moving part goes there and back inside the frame.
-            outline(0.5, width - 1.0);
-            cr.clip();
-            let part = (width * 0.22).max(28.0).min(width);
-            let at = phase.get() % 2.0;
-            let at = if at > 1.0 { 2.0 - at } else { at };
-            outline(0.5 + (width - 1.0 - part) * at, part);
-            cr.set_source_rgba(0.184, 0.62, 0.431, 0.45);
-            let _ = cr.fill();
-        });
-    }
+    working.set_visible(false);
     let status = gtk::Overlay::new();
     status.set_widget_name("chat-status");
     status.set_hexpand(true);
     status.set_valign(gtk::Align::Center);
     hint.set_hexpand(true);
-    working.set_halign(gtk::Align::Fill);
-    working.set_valign(gtk::Align::Fill);
-    status.set_child(Some(&hint));
-    status.add_overlay(&working);
-    {
-        // Twenty steps a second and only while it shows: an idle window draws nothing for it.
-        let bar = working.downgrade();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            let Some(bar) = bar.upgrade() else { return glib::ControlFlow::Break };
-            if bar.opacity() > 0.0 && bar.is_mapped() {
-                phase.set((phase.get() + 0.025) % 2.0);
-                bar.queue_draw();
-            }
-            glib::ControlFlow::Continue
-        });
-    }
+    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    status_row.append(&working);
+    status_row.append(&hint);
+    status.set_child(Some(&status_row));
     for widget in [
         send.upcast_ref::<gtk::Widget>(),
         stop.upcast_ref(),
@@ -983,28 +942,34 @@ pub fn build(
                         chat::load(&store, id).map(|chat| chat.title).unwrap_or_else(|_| "Missing chat".into())
                     }
                 };
-                // Pinned-tab size: a fixed width, the title cut with an ellipsis; hover reads the full title.
-                let label = gtk::Label::new(Some(&title));
-                label.set_width_chars(10);
-                label.set_max_width_chars(10);
-                label.set_ellipsize(pango::EllipsizeMode::End);
+                let working = match tab {
+                    Tab::Chat(id) => chat::running(&store, id).is_some(),
+                    Tab::Draft => false,
+                };
+                // A browser-style tab: a small square. A spinner shows while its chat answers, hover reads the title,
+                // middle click closes it, right click shows the x and a second right click on it closes the tab.
                 let button = gtk::ToggleButton::new();
-                button.set_child(Some(&label));
+                button.add_css_class("browser-tab");
+                button.set_size_request(34, 32);
                 button.set_tooltip_text(Some(&title));
                 button.set_active(active.as_ref() == Some(tab));
                 button.set_widget_name("chat-tab");
-                // The × is hidden until a right click on the tab shows it.
-                let close = gtk::Button::with_label("×");
+                let face = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                let icon = gtk::Image::from_icon_name("chat-message-new-symbolic");
+                icon.set_visible(!working);
+                let spinner = gtk::Spinner::new();
+                spinner.set_spinning(working);
+                spinner.set_visible(working);
+                face.append(&icon);
+                face.append(&spinner);
+                button.set_child(Some(&face));
+                let close = gtk::Button::from_icon_name("window-close-symbolic");
+                close.add_css_class("flat");
                 close.set_tooltip_text(Some("Close this tab (the chat is kept; reopen it from Open chat…)"));
                 close.set_visible(false);
                 let pair = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 pair.append(&button);
                 pair.append(&close);
-                let reveal = gtk::GestureClick::new();
-                reveal.set_button(3);
-                let shown_close = close.clone();
-                reveal.connect_pressed(move |_, _, _, _| shown_close.set_visible(true));
-                pair.add_controller(reveal);
                 tab_strip.append(&pair);
                 let pick = tab.clone();
                 let chosen_state = Rc::clone(&state);
@@ -1019,7 +984,7 @@ pub fn build(
                 let gone = tab.clone();
                 let closing_state = Rc::clone(&state);
                 let again = Rc::clone(&rebuild);
-                close.connect_clicked(move |_| {
+                let close_now: Rc<dyn Fn()> = Rc::new(move || {
                     {
                         let mut state = closing_state.borrow_mut();
                         let index = state.tabs.iter().position(|tab| *tab == gone);
@@ -1036,6 +1001,25 @@ pub fn build(
                         rebuild();
                     }
                 });
+                let by_close = Rc::clone(&close_now);
+                close.connect_clicked(move |_| by_close());
+                let by_middle = Rc::clone(&close_now);
+                let middle = gtk::GestureClick::new();
+                middle.set_button(2);
+                middle.connect_pressed(move |_, _, _, _| by_middle());
+                pair.add_controller(middle);
+                let by_right = Rc::clone(&close_now);
+                let shown_close = close.clone();
+                let right = gtk::GestureClick::new();
+                right.set_button(3);
+                right.connect_pressed(move |_, _, _, _| {
+                    if shown_close.is_visible() {
+                        by_right();
+                    } else {
+                        shown_close.set_visible(true);
+                    }
+                });
+                pair.add_controller(right);
             }
             title_line.set_text(&match &active {
                 Some(Tab::Draft) => "New chat".to_owned(),
@@ -1100,6 +1084,31 @@ pub fn build(
     {
         let rebuild_tabs = Rc::clone(&rebuild_tabs);
         root.connect_map(move |_| rebuild_tabs());
+    }
+    // A chat that starts or stops answering changes its tab's spinner: the tabs are rebuilt only when that changes.
+    {
+        let state = Rc::clone(&state);
+        let store = store.clone();
+        let rebuild_tabs = Rc::clone(&rebuild_tabs);
+        let last = Rc::new(RefCell::new(String::new()));
+        let root_weak = root.downgrade();
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            if root_weak.upgrade().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            let now: String = state
+                .borrow()
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.id())
+                .map(|id| if chat::running(&store, id).is_some() { '1' } else { '0' })
+                .collect();
+            if *last.borrow() != now {
+                *last.borrow_mut() = now;
+                rebuild_tabs();
+            }
+            glib::ControlFlow::Continue
+        });
     }
     // Restore the tabs that were open last time.
     {
@@ -1626,7 +1635,11 @@ pub fn build(
             answering.set(busy);
             let undoable = chat.as_ref().map_or(0, |chat| chat::undoable(&store, &chat.id));
             send.set_sensitive(active.is_some());
-            send.set_label(if busy { "Queue" } else { "Send" });
+            send.set_tooltip_text(Some(if busy {
+                "Queue: waits until this answer finishes, never interrupts the model"
+            } else {
+                "Send (Ctrl+Enter)"
+            }));
             send.set_tooltip_text(Some(if busy { "Waits until this answer finishes; it never interrupts the model" } else { "Send" }));
             send.set_tooltip_text(Some(if busy {
                 "Send live or queue an automatic follow-up (Ctrl+Enter)"
@@ -1666,11 +1679,9 @@ pub fn build(
                 Err(e) => format!(" Could not read queue: {e}"),
             };
             hint.set_text(format!("Ctrl+Enter sends. {status}{queue}").trim_end());
-            let moving = if busy { 1.0 } else { 0.0 };
-            if working.opacity() != moving {
-                working.set_opacity(moving);
-            }
-            undo.set_label(&format!("Undo file changes ({undoable})"));
+            working.set_spinning(busy);
+            working.set_visible(busy);
+            undo.set_tooltip_text(Some(&format!("Undo file changes ({undoable})")));
             changes.set_visible(undoable > 0 || changes.is_active());
             let showing_changes = state.borrow().showing_changes;
             let adjustment = transcript.vadjustment();

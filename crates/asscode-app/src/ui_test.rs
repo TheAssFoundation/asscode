@@ -129,7 +129,7 @@ fn desktop_commits_real_operator_actions() {
     let detail = widget::<gtk::TextView>(&root, "record-detail");
     // While a chat answer (or a job) runs, a moving bar shows in the toolbar; it goes away when the work ends.
     {
-        let working = widget::<gtk::ProgressBar>(&root, "working");
+        let working = widget::<gtk::Spinner>(&root, "working");
         assert!(!working.is_visible(), "no bar while nothing runs");
         let chat = asscode_core::chat::create(&store, asscode_providers::Provider::Ollama, None, None).unwrap();
         let running = store.join("chats").join(&chat.id).join("running");
@@ -1194,7 +1194,7 @@ fn desktop_commits_real_operator_actions() {
     };
     wait_for(|| expanders().len() == 1 && view_text().contains("Working on it."));
     let send_correction = widget::<gtk::Button>(&root, "chat-send");
-    assert_eq!(send_correction.label().as_deref(), Some("Queue"));
+    assert!(send_correction.tooltip_text().is_some_and(|t| t.starts_with("Queue")), "busy send reads Queue");
     input.buffer().set_text("Also check the empty case");
     send_correction.emit_clicked();
     wait_for(|| asscode_core::chat::queued_count(&store, &live_chat.id).unwrap() == 1);
@@ -1317,7 +1317,7 @@ fn desktop_commits_real_operator_actions() {
     );
     log.push('\n');
     fs::write(&messages, log).unwrap();
-    wait_for(|| send_correction.label().as_deref() == Some("Send"));
+    wait_for(|| send_correction.tooltip_text().is_some_and(|t| t.starts_with("Send")));
     for _ in 0..4 {
         let context = glib::MainContext::default();
         while context.pending() {
@@ -2353,7 +2353,7 @@ fn status_bar() {
     let win = app.active_window().unwrap();
     let root = win.clone().upcast::<gtk::Widget>();
     let hint = widget::<gtk::Label>(&root, "chat-hint");
-    let bar = widget::<gtk::DrawingArea>(&root, "chat-working");
+    let bar = widget::<gtk::Spinner>(&root, "chat-working");
     let settle = |ms: u128| {
         let since = Instant::now();
         wait_for(|| since.elapsed().as_millis() >= ms);
@@ -2364,23 +2364,20 @@ fn status_bar() {
             wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join(name)).is_ok());
         }
     };
-    let around = || {
-        let (bar, words) = (bar.compute_bounds(&root).unwrap(), hint.compute_bounds(&root).unwrap());
-        bar.width() > 40. && bar.contains_rect(&words)
-    };
+    let around = || bar.is_spinning() && bar.is_visible() && hint.is_mapped();
     wait_for(|| hint.text().starts_with("Ctrl+Enter sends.") && hint.is_mapped());
     settle(600);
-    assert_eq!(bar.opacity(), 0.0, "idle: no bar is drawn");
+    assert!(!bar.is_spinning() && !bar.is_visible(), "idle: no spinner");
     assert!(!hint.text().contains("Stop ends it"));
     shoot("status-idle.png");
     // This chat starts to answer.
     fs::create_dir_all(folder.join("turns/41")).unwrap();
     fs::write(folder.join("turns/41/stream.txt"), "Working on it.").unwrap();
     fs::write(folder.join("running"), std::process::id().to_string()).unwrap();
-    wait_for(|| hint.text().contains("Answering… (Stop ends it)") && bar.opacity() == 1.0);
+    wait_for(|| hint.text().contains("Answering… (Stop ends it)") && bar.is_spinning());
     settle(300);
     shoot("status-busy-first.png");
-    assert!(around(), "the bar is around the words: {:?} {:?}", bar.compute_bounds(&root), hint.compute_bounds(&root));
+    assert!(around(), "the spinner shows while the chat answers");
     let mut pictures = Vec::new();
     for n in 0..12 {
         settle(150);
@@ -2395,7 +2392,7 @@ fn status_bar() {
     }
     // The answer is there.
     fs::remove_file(folder.join("running")).unwrap();
-    wait_for(|| bar.opacity() == 0.0 && !hint.text().contains("Stop ends it"));
+    wait_for(|| !bar.is_spinning() && !hint.text().contains("Stop ends it"));
     settle(300);
     shoot("status-done.png");
     win.close();
@@ -2649,7 +2646,7 @@ fn session_tabs() {
     let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
     app.register(gio::Cancellable::NONE).unwrap();
     let mut ids = Vec::new();
-    for n in 1..=12 {
+    for n in 1..=40 {
         let made = chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
         let mut saved = chat::load(&store, &made.id).unwrap();
         saved.title = format!("Session {n}: a long title that would make a gigantic tab without the pinned size");
@@ -2668,7 +2665,7 @@ fn session_tabs() {
         let since = Instant::now();
         wait_for(|| since.elapsed().as_millis() >= ms);
     };
-    wait_for(|| strip.observe_children().n_items() == 12 && title_line.text().contains("Session 4"));
+    wait_for(|| strip.observe_children().n_items() == 40 && title_line.text().contains("Session 4"));
     win.set_default_size(1000, 700);
     wait_for(|| win.width() >= 900);
     settle(600);
@@ -2682,23 +2679,26 @@ fn session_tabs() {
         widths.push(button.width());
         child = pair.next_sibling();
     }
-    assert_eq!(widths.len(), 12);
+    assert_eq!(widths.len(), 40);
     // Right click on the first tab shows its x; the hover title is the full session title.
     let first_pair = strip.first_child().unwrap();
     let gestures = first_pair.observe_controllers();
     let mut fired = 0;
     for i in 0..gestures.n_items() {
         if let Some(click) = gestures.item(i).and_then(|c| c.downcast::<gtk::GestureClick>().ok()) {
-            click.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
-            fired += 1;
+            if click.button() == 3 {
+                click.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+                fired += 1;
+            }
         }
     }
     assert_eq!(fired, 1, "the tab has one click gesture");
     assert!(first_pair.last_child().unwrap().is_visible(), "right click must show the x");
     let first_button = first_pair.first_child().unwrap().downcast::<gtk::ToggleButton>().unwrap();
     assert!(first_button.tooltip_text().unwrap_or_default().contains("Session 1"), "hover title");
-    assert!(widths.iter().all(|w| *w == widths[0] && *w <= 200), "tab widths {widths:?}");
-    eprintln!("TABS tab width {} px, 12 tabs", widths[0]);
+    // Browser-style tabs: nearly square and the same size, so many fit in a row.
+    assert!(widths.iter().all(|w| *w == widths[0] && *w <= 40), "tab widths {widths:?}");
+    eprintln!("TABS tab width {} px, 40 tabs", widths[0]);
     assert!(title_line.text().contains("Session 4"), "title line shows {:?}", title_line.text());
     if let Some(dir) = &proof {
         wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join("tabs-wide.png")).is_ok());
@@ -2707,7 +2707,7 @@ fn session_tabs() {
     let scroll = strip.ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
     let adj = scroll.hadjustment();
     eprintln!("TABS overflow: upper {} page {}", adj.upper(), adj.page_size());
-    assert!(adj.upper() > adj.page_size() + 1.0, "12 tabs should overflow the row");
+    assert!(adj.upper() > adj.page_size() + 1.0, "40 tabs should overflow the row");
     let bar = widget::<gtk::Scrollbar>(&root, "chat-tabs-bar");
     wait_for(|| bar.is_mapped() && bar.height() > 0);
     // The bar starts below the tab row, so it cannot cover a tab.

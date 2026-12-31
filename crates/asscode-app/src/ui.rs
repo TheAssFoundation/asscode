@@ -356,23 +356,11 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     ));
     toggle_logo.set_pixel_size(22);
     side_toggle.set_child(Some(&toggle_logo));
-    // While a job or a chat answer is running, a moving bar in the page toolbar (hidden when idle).
-    let working = gtk::ProgressBar::new();
+    // While a job or a chat answer is running, a spinner in the page toolbar (hidden when idle).
+    let working = gtk::Spinner::new();
     working.set_widget_name("working");
-    working.set_pulse_step(0.08);
     working.set_valign(gtk::Align::Center);
-    working.set_width_request(150);
     working.set_visible(false);
-    {
-        let bar = working.downgrade();
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            let Some(bar) = bar.upgrade() else { return glib::ControlFlow::Break };
-            if bar.is_visible() {
-                bar.pulse();
-            }
-            glib::ControlFlow::Continue
-        });
-    }
     let display = gtk::prelude::WidgetExt::display(&win);
     crate::layout::install_fallback_icons(&display);
     crate::layout::repair_theme(&display);
@@ -457,6 +445,31 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             }
         };
         show(layout.borrow().side_panel_hidden);
+        // A window at half the screen's width or narrower hides the side panel by itself, and shows it again when wider.
+        // The panel the owner chose (F9) is kept for when the window is wide.
+        {
+            let show_auto = show.clone();
+            let fit_layout = Rc::clone(&layout);
+            let win_tick = win.clone();
+            let narrow_now: Cell<Option<bool>> = Cell::new(None);
+            win.add_tick_callback(move |_, _| {
+                if win_tick.width() <= 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                let Some(surface) = gtk::prelude::NativeExt::surface(&win_tick) else {
+                    return glib::ControlFlow::Continue;
+                };
+                let Some(monitor) = surface.display().monitor_at_surface(&surface) else {
+                    return glib::ControlFlow::Continue;
+                };
+                let narrow = win_tick.width() * 2 <= monitor.geometry().width();
+                if narrow_now.get() != Some(narrow) {
+                    narrow_now.set(Some(narrow));
+                    show_auto(narrow || fit_layout.borrow().side_panel_hidden);
+                }
+                glib::ControlFlow::Continue
+            });
+        }
         let layout = Rc::clone(&layout);
         let store = store.clone();
         side_toggle.connect_clicked(move |_| {
@@ -2313,6 +2326,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             starting = update.starting;
             if let Some(busy) = update.busy {
                 working.set_visible(busy.any());
+                working.set_spinning(busy.any());
                 working.set_tooltip_text(busy.any().then(|| busy.describe()).as_deref());
             }
             if let Some(list) = update.providers {

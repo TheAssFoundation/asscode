@@ -50,7 +50,8 @@ impl Tray {
         let composer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         attach.set_valign(gtk::Align::Start);
         let buttons = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let paste = gtk::Button::with_label("Paste");
+        let paste = gtk::Button::from_icon_name("edit-paste-symbolic");
+        paste.set_tooltip_text(Some("Paste a picture or file from the clipboard"));
         paste.set_widget_name("chat-paste");
         paste.set_tooltip_text(Some("Paste text, pictures or copied files (Ctrl+V)"));
         buttons.append(&attach);
