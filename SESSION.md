@@ -1,5 +1,12 @@
 # Session
 
+## 2026-12-31 17:38 EST: AC-58, fixed failures leave the list
+
+The owner's standing rule: clear a recurring failure from the failures list when its fix is installed; a real one comes
+back. Done for what 1.0.50 fixed: 20 entries cleared, copy in AgentScratch/asscode-dev/failures-cleared-20261231.json.
+Left on purpose (not fixed): tail -5 with two files, recipe save without a successful command, two script errors.
+Next: watch whether any cleared one returns after AssCode is reopened on 1.0.50; a returning one is real.
+
 ## 2026-12-31 16:47 EST: AC-57, the failures that keep coming back (1.0.50-1)
 
 Stage: built and tested in the worktree AgentScratch/asscode-dev/ac55, branch ac-57-failures.
