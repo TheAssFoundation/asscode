@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn background_commands_finish_quietly() {
-        let store = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let store = tempfile::tempdir().unwrap();
         let before = snapshot(store.path());
         for (id, result) in
             [("b1", r#"{"code":0}"#), ("b2", r#"{"code":1}"#), ("b3", r#"{"timed_out":true}"#), ("b4", "{}")]
@@ -427,7 +427,7 @@ mod live_loop {
             .map(|dir| dir.join("debug/asscode-desktop"))
             .find(|path| path.is_file())
             .expect("cargo build first");
-        let dir = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("store");
         std::fs::create_dir_all(store.join("questions")).unwrap();
         std::fs::set_permissions(&store, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();

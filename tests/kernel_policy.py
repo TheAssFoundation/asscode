@@ -109,5 +109,5 @@ printf 'kernel boundary verified\\n'
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="asscode-kernel-", dir="/tmp/opencode") as directory:
+    with tempfile.TemporaryDirectory(prefix="asscode-kernel-") as directory:
         verify(Path(directory))

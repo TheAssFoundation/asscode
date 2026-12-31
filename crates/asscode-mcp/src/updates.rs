@@ -203,6 +203,71 @@ impl AssCodeTools {
     }
 }
 
+/// The list a model gets by default: every running job, then the newest of the others, then how many it leaves out.
+/// A long chat has hundreds of finished jobs; all of them in one answer cost the model its attention for nothing
+/// (owner, 31 Dec 2026: one answer held about 150). `jobs` is what `AssCodeTools::jobs` gives: "id: state — label".
+pub(crate) fn short_list(jobs: Vec<String>, keep: usize) -> String {
+    let state = |job: &str| job.split_once(": ").map_or(String::new(), |(_, rest)| rest.to_owned());
+    let (running, mut rest): (Vec<String>, Vec<String>) =
+        jobs.into_iter().partition(|job| state(job).starts_with("running"));
+    // Ids grow with time: the longest, then the greatest, is the newest.
+    rest.sort_by_key(|job| {
+        let id = job.split(':').next().unwrap_or_default().to_owned();
+        std::cmp::Reverse((id.len(), id))
+    });
+    let older = rest.split_off(keep.min(rest.len()));
+    let mut lines = running;
+    lines.extend(rest);
+    if !older.is_empty() {
+        let waiting = older.iter().filter(|job| state(job).contains("collect with bash_job")).count();
+        lines.push(format!(
+            "({} older jobs not shown{}; bash_job with action list and all: true shows every one)",
+            older.len(),
+            if waiting == 0 {
+                String::new()
+            } else {
+                format!(", {waiting} of them finished with a result nobody collected")
+            }
+        ));
+    }
+    lines.join("\n")
+}
+
+/// One line for a failed sandbox command that names a file under /tmp which is on the desktop: the sandbox has a
+/// /tmp of its own. Empty when the command names no such file. `on_desktop` says whether a path exists there.
+pub(crate) fn desktop_tmp_note(command: &str, on_desktop: impl Fn(&Path) -> bool) -> String {
+    let mut found: Vec<&str> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = command[from..].find("/tmp/").map(|at| at + from) {
+        let before = command[..at].chars().next_back();
+        let end = command[at..]
+            .find(|c: char| c.is_whitespace() || "'\"`;|&()<>$*?{}[],".contains(c))
+            .map_or(command.len(), |end| at + end);
+        from = end.max(at + 5);
+        // "/tmp/" in the middle of another path (/ram/tmp/x, $W/tmp/x) is not the folder /tmp.
+        if before.is_some_and(|c| c.is_alphanumeric() || "/._-}".contains(c)) {
+            continue;
+        }
+        let path = command[at..end].trim_end_matches(['.', ':', '/']);
+        if path.len() > 5 && !found.contains(&path) && on_desktop(Path::new(path)) {
+            found.push(path);
+        }
+        if found.len() == 3 {
+            break;
+        }
+    }
+    if found.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n[AssCode] {} {} on the desktop, not in the sandbox: the sandbox has a /tmp of its own, empty at every call. \
+         Put files both sides need in /scratch (on the desktop: the folder $ASSCODE_SCRATCH_HOST names); /ram also \
+         stays from one sandbox call to the next (on the desktop: $ASSCODE_RAM_HOST).",
+        found.join(", "),
+        if found.len() == 1 { "is" } else { "are" }
+    )
+}
+
 /// A background job that will never report: no result, no runner, and not started a moment ago (between the start of
 /// a runner and the file with its number, and until it carries its own name, a new job looks the same).
 pub(crate) fn gone(job: &Path) -> bool {
@@ -239,5 +304,70 @@ mod gone_tests {
         assert!(gone(job), "an hour old, no result, no such process");
         fs::write(job.join("done.json"), "{}").unwrap();
         assert!(!gone(job), "it has a result");
+    }
+}
+
+#[cfg(test)]
+mod friction_tests {
+    use super::{desktop_tmp_note, short_list};
+    use std::path::Path;
+
+    fn jobs() -> Vec<String> {
+        // As `jobs` gives them: not collected first, then the collected ones, each newest first.
+        let mut all = vec!["b9000000000000000300: running — [desktop] a long run".to_owned()];
+        all.extend(
+            (0..40).rev().map(|n| format!("b90000000000000001{n:02}: finished: exit 0, collect with bash_job — x")),
+        );
+        all.extend(
+            (0..110).rev().map(|n| format!("b9000000000000000{n:03}: finished: exit 0, collected — running: no")),
+        );
+        all.insert(20, "b9000000000000000299: running — [RAM: build] make".to_owned());
+        all
+    }
+
+    #[test]
+    fn the_list_is_short_and_says_what_it_leaves_out() {
+        let text = short_list(jobs(), 10);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 13, "two running, ten others, one line for the rest:\n{text}");
+        assert!(lines[0].contains(": running") && lines[1].contains(": running"), "running jobs come first");
+        assert!(lines[2].starts_with("b9000000000000000139:"), "then the newest of the others: {}", lines[2]);
+        assert!(lines[11].starts_with("b9000000000000000130:"));
+        assert_eq!(
+            lines[12],
+            "(140 older jobs not shown, 30 of them finished with a result nobody collected; bash_job with action list \
+             and all: true shows every one)"
+        );
+        assert!(
+            !text.contains("0000000000000000050:"),
+            "a collected job whose label says running is not a running job"
+        );
+    }
+
+    #[test]
+    fn a_short_list_is_not_cut_and_says_nothing_more() {
+        let few: Vec<String> = jobs().into_iter().take(5).collect();
+        let text = short_list(few.clone(), 10);
+        assert_eq!(text.lines().count(), 5);
+        assert!(!text.contains("not shown"));
+        for job in few {
+            assert!(text.contains(&job));
+        }
+    }
+
+    #[test]
+    fn a_file_of_the_desktop_under_tmp_is_named_and_nothing_else() {
+        let there = |path: &Path| matches!(path.to_str(), Some("/tmp/work/one/oracle.json" | "/tmp/b.txt" | "/tmp/x"));
+        let note = desktop_tmp_note("cd /repo && python3 - <<E\nopen('/tmp/work/one/oracle.json')\nE", there);
+        assert!(
+            note.starts_with("\n[AssCode] /tmp/work/one/oracle.json is on the desktop, not in the sandbox"),
+            "{note}"
+        );
+        assert!(note.contains("/scratch") && note.contains("$ASSCODE_SCRATCH_HOST"));
+        let two = desktop_tmp_note("cat /tmp/b.txt; cat \"/tmp/work/one/oracle.json\"; cat /tmp/b.txt.", there);
+        assert!(two.contains("/tmp/b.txt, /tmp/work/one/oracle.json are on the desktop"), "{two}");
+        for quiet in ["cat /tmp/not-there", "ls /ram/tmp/x", "ls $W/tmp/x", "ls /tmp/", "ls /tmp", "echo hi"] {
+            assert_eq!(desktop_tmp_note(quiet, there), "", "{quiet}");
+        }
     }
 }

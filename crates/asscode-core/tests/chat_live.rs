@@ -6,7 +6,7 @@ use asscode_providers::Provider;
 use std::fs;
 
 fn store() -> tempfile::TempDir {
-    let dir = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     dir
 }

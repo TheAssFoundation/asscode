@@ -1218,7 +1218,7 @@ mod tests {
             .find(|path| path.is_file())
             .expect("cargo build first");
         unsafe { std::env::set_var("ASSCODE_SUPERVISOR_EXE", &exe) };
-        let dir = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("store");
         let wait = |want: bool| {
             for _ in 0..100 {
@@ -1283,7 +1283,7 @@ mod tests {
     /// The title bar's progress bar: a chat waiting for its answer counts as work; a finished one does not.
     #[test]
     fn busy_counts_chat_answers_in_progress() {
-        let sandbox = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let sandbox = tempfile::tempdir().unwrap();
         let store = sandbox.path().join("store");
         let backend = Backend::open(store.clone()).unwrap();
         assert!(!backend.busy().any(), "nothing runs in a new store");
@@ -1299,7 +1299,7 @@ mod tests {
 
     #[test]
     fn supervisor_starts_with_the_app_and_stops_when_idle() {
-        let sandbox = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let sandbox = tempfile::tempdir().unwrap();
         let store = sandbox.path().join("store");
         let mut backend = Backend::open(store.clone()).unwrap();
         backend.autostart_enabled = true;
@@ -1331,7 +1331,7 @@ mod tests {
 
     #[test]
     fn idle_task_view_offers_resume() {
-        let sandbox = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let sandbox = tempfile::tempdir().unwrap();
         let store = sandbox.path().join("store");
         let mut backend = Backend::open(store.clone()).unwrap();
         backend.providers = vec![asscode_providers::Status {
@@ -1375,7 +1375,7 @@ mod tests {
 
     #[test]
     fn task_view_shows_diffs_and_undo_restores_files() {
-        let sandbox = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let sandbox = tempfile::tempdir().unwrap();
         let ws = sandbox.path().join("ws");
         fs::create_dir_all(&ws).unwrap();
         fs::write(ws.join("keep.txt"), "original line\n").unwrap();
@@ -1471,7 +1471,7 @@ mod tests {
 
     #[test]
     fn handoffs_page_lists_the_assigned_folders() {
-        let sandbox = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let sandbox = tempfile::tempdir().unwrap();
         let root = sandbox.path().join("briefs");
         fs::create_dir_all(root.join(".handoffs")).unwrap();
         fs::create_dir_all(root.join("normal")).unwrap();

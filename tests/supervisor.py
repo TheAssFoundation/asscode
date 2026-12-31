@@ -329,7 +329,7 @@ if __name__ == "__main__":
         )).resolve(strict=True)
         wrapper = Path.home() / ".config/agent-rules/bin/intern"
         ledger = Path.home() / ".config/agent-rules/bin/handoff"
-        with tempfile.TemporaryDirectory(prefix="asscode-", dir="/tmp/opencode") as temp:
+        with tempfile.TemporaryDirectory(prefix="asscode-") as temp:
             shutil.copyfile(__file__, Path(temp) / "test.py")
             Path(temp, "runtime").mkdir(mode=0o700)
             mounts = [] if portable else [

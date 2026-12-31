@@ -379,7 +379,7 @@ mod tests {
     }
 
     fn desk(files: &[&str]) -> Desk {
-        let dir = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("briefs");
         for file in files {
             fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();

@@ -127,7 +127,6 @@ yet, AssCode says so first and opens the sign-in in Settings. The check runs aga
 
 ```sh
 cargo build --locked --workspace
-mkdir -p /tmp/opencode
 python3 tests/kernel_policy.py
 python3 tests/gameplay_gates.py
 python3 tests/policy_hooks.py

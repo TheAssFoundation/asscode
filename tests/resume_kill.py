@@ -223,7 +223,7 @@ def run_task(service, keyed, kills):
     """One task from start to end. `kills` are the delays (seconds into an attempt) after which that attempt is
     killed; attempts beyond the list run to their end. Returns (end state, requests received, attempts, log)."""
     service.reset()
-    with tempfile.TemporaryDirectory(prefix="asscode-kill.", dir="/tmp/opencode") as folder:
+    with tempfile.TemporaryDirectory(prefix="asscode-kill.") as folder:
         base = Path(folder)
         prepare(base)
         port = service.server_address[1]
@@ -258,7 +258,6 @@ def main():
     runs = int(sys.argv[2]) if len(sys.argv) > 2 else 30
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else int(time.time())
     rng = random.Random(seed)
-    os.makedirs("/tmp/opencode", exist_ok=True)
     service = Service()
     threading.Thread(target=service.serve_forever, daemon=True).start()
 

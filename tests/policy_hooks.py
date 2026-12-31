@@ -545,7 +545,7 @@ if __name__ == "__main__":
                 worker.join()
     else:
         root = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory(prefix="asscode-policy-", dir="/tmp/opencode") as temp:
+        with tempfile.TemporaryDirectory(prefix="asscode-policy-") as temp:
             shutil.copyfile(__file__, Path(temp) / "test.py")
             plugin = Path(temp) / "plugin"
             plugin.mkdir()

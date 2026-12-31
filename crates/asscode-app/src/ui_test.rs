@@ -74,7 +74,7 @@ fn wait_for(condition: impl Fn() -> bool) {
 #[ignore = "requires a GTK display; run locally on Wayland or under Xvfb"]
 fn desktop_commits_real_operator_actions() {
     gtk::init().unwrap();
-    let sandbox = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let sandbox = tempfile::tempdir().unwrap();
     let store = sandbox.path().join("store");
     let export = sandbox.path().join("export.json");
     fs::write(
@@ -135,10 +135,7 @@ fn desktop_commits_real_operator_actions() {
     // The rail's logo is a picture built into the program, never an icon-theme lookup (a stale icon cache once left
     // it blank).
     let logo = widget::<gtk::Image>(&root, "rail-logo");
-    assert!(
-        logo.paintable().is_some_and(|picture| picture.intrinsic_width() > 0),
-        "the rail shows the built-in logo"
-    );
+    assert!(logo.paintable().is_some_and(|picture| picture.intrinsic_width() > 0), "the rail shows the built-in logo");
     let notice = widget::<gtk::Label>(&root, "notice");
     let detail = widget::<gtk::TextView>(&root, "record-detail");
     // While a chat answer (or a job) runs, a moving bar shows in the toolbar; it goes away when the work ends.
@@ -1351,8 +1348,14 @@ fn desktop_commits_real_operator_actions() {
     // The side panel is a permanent narrow icon rail: it is never folded away, and each item names itself on hover.
     widget::<gtk::ToggleButton>(&root, "nav-8").set_active(true);
     wait_for(|| widget::<gtk::ToggleButton>(&root, "nav-0").is_mapped());
-    assert_eq!(widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_CHAT}")).tooltip_text().unwrap().as_str(), "Chat");
-    assert_eq!(widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_SETTINGS}")).tooltip_text().unwrap().as_str(), "Settings");
+    assert_eq!(
+        widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_CHAT}")).tooltip_text().unwrap().as_str(),
+        "Chat"
+    );
+    assert_eq!(
+        widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_SETTINGS}")).tooltip_text().unwrap().as_str(),
+        "Settings"
+    );
     if let Some(path) = std::env::var_os("ASSCODE_DESKTOP_PROOF_UNFOLDED") {
         let app_window = window.clone().downcast::<gtk::ApplicationWindow>().unwrap();
         let path = PathBuf::from(path);
@@ -1373,7 +1376,7 @@ fn supervisor_state_reaches_the_window_on_every_page() {
         .map(|dir| dir.join("debug/asscode-desktop"))
         .find(|path| path.is_file())
         .expect("cargo build first");
-    let dir = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     fs::create_dir_all(&store).unwrap();
     fs::set_permissions(&store, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -1433,7 +1436,7 @@ fn the_last_supervisor_message_is_online() {
         .find(|path| path.is_file())
         .expect("cargo build first");
     unsafe { std::env::set_var("ASSCODE_SUPERVISOR_EXE", &exe) };
-    let dir = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     fs::create_dir_all(&store).unwrap();
     fs::set_permissions(&store, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -1469,7 +1472,7 @@ fn the_last_supervisor_message_is_online() {
 #[ignore = "requires a GTK display, run this fixture separately"]
 fn attachment_and_decision_preview() {
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     unsafe {
         std::env::set_var("ASSCODE_DESKTOP_NO_AUTOSTART", "1");
@@ -1622,7 +1625,7 @@ fn draft_restart() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     unsafe {
         std::env::set_var("ASSCODE_DESKTOP_NO_AUTOSTART", "1");
@@ -1705,7 +1708,7 @@ fn evidence_chooser() {
     use asscode_core::chat;
     use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("ASSCODE_REVIEW_CHILD").is_none() {
-        let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         for (name, body) in [
             ("codex", "echo 'exec fork'"),
@@ -1735,7 +1738,7 @@ fn evidence_chooser() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1849,7 +1852,7 @@ fn local_route_preview() {
 fn text_size_controls() {
     use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("ASSCODE_TEXT_SIZE_CHILD").is_none() {
-        let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         assert!(
             std::process::Command::new(std::env::current_exe().unwrap())
@@ -1866,7 +1869,7 @@ fn text_size_controls() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1928,7 +1931,7 @@ fn cut_off_chat_continues() {
     use asscode_core::chat;
     use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("ASSCODE_CONTINUE_CHILD").is_none() {
-        let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         // Stands in for the turn worker: records which chat and turn it was started for.
         let file = dir.join("test-worker");
@@ -1952,7 +1955,7 @@ fn cut_off_chat_continues() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2021,7 +2024,7 @@ fn in_own_process(name: &str) -> bool {
     if std::env::var_os("ASSCODE_OWN_PROCESS").is_some() {
         return true;
     }
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", &format!("ui::tests::{name}"), "--nocapture"])
@@ -2101,7 +2104,7 @@ fn long_chat_stays_cheap() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2181,7 +2184,7 @@ fn skip_to_end() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2347,7 +2350,7 @@ fn status_bar() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2417,7 +2420,7 @@ fn decisions_together() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2600,7 +2603,7 @@ fn code_block_lets_the_window_narrow() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2608,7 +2611,8 @@ fn code_block_lets_the_window_narrow() {
     app.register(gio::Cancellable::NONE).unwrap();
     let made = chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
     let folder = store.join("chats").join(&made.id);
-    let code = "```bash\nmake part-one-with-a-long-name --flag-one --flag-two --flag-three --flag-four --flag-five\n```";
+    let code =
+        "```bash\nmake part-one-with-a-long-name --flag-one --flag-two --flag-three --flag-four --flag-five\n```";
     let you = chat::Message { role: "you".into(), text: "Show me the command".into(), time: 1_797_070_003, turn: None };
     let model = chat::Message {
         role: "model".into(),
@@ -2635,7 +2639,12 @@ fn code_block_lets_the_window_narrow() {
     assert!(narrowest <= 700, "the window can be made narrower than 700 px: smallest {narrowest} px");
     // The code box follows the message text, which is as wide as the chat allows.
     let text_view = block.parent().expect("a code block sits in the message text");
-    assert!(block.width() <= text_view.width(), "code box {} px wider than its text {} px", block.width(), text_view.width());
+    assert!(
+        block.width() <= text_view.width(),
+        "code box {} px wider than its text {} px",
+        block.width(),
+        text_view.width()
+    );
     win.close();
 }
 
@@ -2648,7 +2657,7 @@ fn window_fits_a_quarter_screen() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2656,7 +2665,9 @@ fn window_fits_a_quarter_screen() {
     app.register(gio::Cancellable::NONE).unwrap();
     let mut ids = Vec::new();
     for _ in 1..=3 {
-        ids.push(chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap().id);
+        ids.push(
+            chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap().id,
+        );
     }
     chat::save_tabs(&store, &ids).unwrap();
     chat::save_focus(&store, Some(&ids[0])).unwrap();
@@ -2671,7 +2682,21 @@ fn window_fits_a_quarter_screen() {
         .downcast::<gtk::Stack>()
         .unwrap();
     let mut worst = (0, String::new());
-    for page in ["chat", "browser", "compose", "settings", "memory", "failures", "folders", "github", "usage", "review", "history", "handoffs", "approvals"] {
+    for page in [
+        "chat",
+        "browser",
+        "compose",
+        "settings",
+        "memory",
+        "failures",
+        "folders",
+        "github",
+        "usage",
+        "review",
+        "history",
+        "handoffs",
+        "approvals",
+    ] {
         if page_stack.child_by_name(page).is_none() {
             continue;
         }
@@ -2698,7 +2723,7 @@ fn session_tabs() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2772,7 +2797,12 @@ fn session_tabs() {
     wait_for(|| bar.is_mapped() && bar.height() > 0);
     // The bar starts below the tab row, so it cannot cover a tab.
     let top_of_bar = bar.compute_point(&scroll, &gtk::graphene::Point::new(0.0, 0.0)).unwrap().y();
-    eprintln!("TABS overflow bar: mapped, height {}, top {} below the tab row ({} px)", bar.height(), top_of_bar, scroll.height());
+    eprintln!(
+        "TABS overflow bar: mapped, height {}, top {} below the tab row ({} px)",
+        bar.height(),
+        top_of_bar,
+        scroll.height()
+    );
     assert!(top_of_bar >= scroll.height() as f32 - 0.5, "the scrollbar covers a tab");
     if let Some(dir) = &proof {
         wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join("tabs-overflow.png")).is_ok());
@@ -2789,7 +2819,7 @@ fn session_tabs_few() {
         return;
     }
     gtk::init().unwrap();
-    let tmp = tempfile::tempdir_in("/tmp/opencode").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();

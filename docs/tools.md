@@ -103,7 +103,7 @@ With `background: true`, a detached `asscode _bash-job` runner keeps working bet
 can run at once. The default timeout is 3,600 seconds in the background (maximum 21,600 in the sandbox or
 86,400 on the desktop); foreground calls default to 120 seconds (maximum 1,800). A job ID means the runner
 was started. Check its output and final status, even after `{"action":"stop","id":"b123"}`.
-`bash_job` with `{"action":"list"}` shows jobs for the same chat or task and policy. Completion notices ride
+`bash_job` with `{"action":"list"}` shows jobs for the same chat or task and policy: every running one, the 10 newest others, and one line saying how many older ones it leaves out (`"all": true` lists every one; a long chat has hundreds). A failed sandbox command that names a file under `/tmp` which exists on the desktop gets one more line: the sandbox has its own `/tmp`, and `/scratch` is the folder both sides share. Completion notices ride
 on the next tool result. Listing, notices and `job_status` never collect output changes. Call `bash_job`
 with the ID to collect a finished job. A previous attempt's result cannot verify the new one.
 
@@ -137,8 +137,8 @@ Check it against the project, then use the normal tool. Never include secrets.
 ### RAM profiles
 
 Ordinary sandboxed Bash has a private 256 MiB `/tmp`. For a larger build, pass `ram_scope` to `bash`.
-Each profile has a fresh tmpfs including `/tmp/opencode` (2 GiB for `small`, 24 GiB for `build` and `vm`). Inside,
-`CARGO_TARGET_DIR` is `/tmp/opencode/cargo-target` and `CARGO_BUILD_JOBS`, `MAKEFLAGS` and `ASSCODE_JOBS` carry the
+Each profile has a fresh tmpfs including `/tmp/asscode` (2 GiB for `small`, 24 GiB for `build` and `vm`). Inside,
+`CARGO_TARGET_DIR` is `/tmp/asscode/cargo-target` and `CARGO_BUILD_JOBS`, `MAKEFLAGS` and `ASSCODE_JOBS` carry the
 profile's thread count, so a build lands in RAM (zram-backed where the machine has it) and not on the drive. The size is a filesystem
 ceiling, not a reservation: the memory and swap limits below cover files there **and** processes.
 

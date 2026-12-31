@@ -355,12 +355,12 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
     ]);
     command.arg(overlay.ram_scope.map_or(268_435_456, RamScope::tmp_bytes).to_string()).args(["--tmpfs", "/tmp"]);
     if let Some(scope) = overlay.ram_scope {
-        command.args(["--dir", "/tmp/opencode", "--setenv", "ASSCODE_RAM_SCOPE", scope.name()]);
+        command.args(["--dir", "/tmp/asscode", "--setenv", "ASSCODE_RAM_SCOPE", scope.name()]);
         // Builds go to RAM, never into the workspace overlay on the drive, and start as many jobs as the scope
         // has threads (the programs would otherwise count every thread of the machine).
         let jobs = scope.threads().to_string();
         if overlay.ram_dir.is_none() {
-            command.args(["--setenv", "CARGO_TARGET_DIR", "/tmp/opencode/cargo-target"]);
+            command.args(["--setenv", "CARGO_TARGET_DIR", "/tmp/asscode/cargo-target"]);
         }
         command.args(["--setenv", "CARGO_BUILD_JOBS", &jobs, "--setenv", "CMAKE_BUILD_PARALLEL_LEVEL", &jobs]);
         command.args(["--setenv", "MAKEFLAGS", &format!("-j{jobs}"), "--setenv", "ASSCODE_JOBS", &jobs]);

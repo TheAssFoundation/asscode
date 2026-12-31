@@ -424,7 +424,7 @@ pub struct BashArgs {
     pub desktop: bool,
     #[schemars(
         with = "Option<String>",
-        description = "Optional RAM sandbox: build (every processor thread except those of two cores kept free for the owner, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (light checks only: 2 threads, 4 GiB memory including its 2 GiB /tmp; a command that needs more is ended and the result says so) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/opencode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
+        description = "Optional RAM sandbox: build (every processor thread except those of two cores kept free for the owner, $ASSCODE_JOBS says how many; 32 GiB memory cap, 24 GiB private /tmp), small (light checks only: 2 threads, 4 GiB memory including its 2 GiB /tmp; a command that needs more is ended and the result says so) or vm (like build with every thread, plus owner-enabled /dev/kvm; give guests -smp $ASSCODE_JOBS). Each runs in a user systemd scope; Cargo builds there go to RAM (CARGO_TARGET_DIR is /tmp/asscode/cargo-target, gone when the call ends). Use build for tools/ram bash lab/mm-harnesses. Never combine with desktop."
     )]
     pub ram_scope: Option<RamScope>,
     #[schemars(
@@ -445,6 +445,11 @@ pub struct JobArgs {
     #[schemars(description = "Wait up to this many seconds for the job to finish before answering (at most 600)")]
     #[serde(default)]
     pub wait_secs: Option<u64>,
+    #[schemars(
+        description = "For action list: also show the older finished jobs (default false: running jobs and the 10 newest others)"
+    )]
+    #[serde(default)]
+    pub all: bool,
 }
 
 /// What a checked write did: written (with its undo checkpoint), or, for a rule file, proposed to the owner.
@@ -2978,7 +2983,12 @@ impl AssCodeTools {
         }
         let outcome = self.run_bash(&args, &mut log);
         match outcome {
-            Ok((text, success)) => {
+            Ok((mut text, success)) => {
+                if !success && !args.desktop && text.contains("No such file") {
+                    // A file a desktop command wrote under /tmp is not in the sandbox, whose /tmp is its own. Until
+                    // 1.0.50 the model saw only "No such file" and had to work that out (owner, 31 Dec 2026).
+                    text.push_str(&updates::desktop_tmp_note(&args.command, |path| path.exists()));
+                }
                 let first = text.lines().next().unwrap_or_default().to_owned();
                 self.record("bash", log, if success { "ok" } else { "failed" }, &first);
                 if success { ok(text) } else { Ok(CallToolResult::error(vec![ContentBlock::text(text)])) }
@@ -3100,14 +3110,19 @@ impl AssCodeTools {
     }
 
     #[tool(
-        description = "Use action list without id to discover this chat/task's jobs. With id, status waits up to wait_secs (max 600) and collects the result. Only sandboxed jobs apply changes on first collection. Desktop changes are immediate. action stop requests cancellation; check status for the final result."
+        description = "Use action list without id to discover this chat/task's jobs: those running and the 10 newest others (all: true for every one). With id, status waits up to wait_secs (max 600) and collects the result. Only sandboxed jobs apply changes on first collection. Desktop changes are immediate. action stop requests cancellation; check status for the final result."
     )]
     fn bash_job(&self, Parameters(args): Parameters<JobArgs>) -> Result<CallToolResult, McpError> {
         let mut log = json!({"id": args.id, "action": args.action, "wait_secs": args.wait_secs});
         if args.action.as_deref() == Some("list") {
             let jobs = self.jobs(false);
-            let result =
-                if jobs.is_empty() { "No background jobs for this chat or task.".into() } else { jobs.join("\n") };
+            let result = if jobs.is_empty() {
+                "No background jobs for this chat or task.".into()
+            } else if args.all {
+                jobs.join("\n")
+            } else {
+                updates::short_list(jobs, 10)
+            };
             return self.finish("bash_job", log, Ok(result));
         }
         let result = (|| -> std::result::Result<String, String> {
@@ -3962,15 +3977,15 @@ mod bash_apply {
                 test ! -e /run/user
                 test ! -w /run/asscode-scope/cgroup.procs
                 grep -qx "$$" /run/asscode-scope/cgroup.procs
-                test "$(df -B1 --output=size /tmp/opencode | tail -1)" -eq "$TMP_SIZE"
+                test "$(df -B1 --output=size /tmp/asscode | tail -1)" -eq "$TMP_SIZE"
                 test "$CARGO_TARGET_DIR" = /ram/cargo-target && test -w /ram
                 test "$MAKEFLAGS" = "-j$ASSCODE_JOBS" && test "$CARGO_BUILD_JOBS" = "$ASSCODE_JOBS"
                 test "$ASSCODE_JOBS" = "$JOBS"
                 test -z "$WORK" || test "$(cat /run/asscode-scope/cpuset.cpus.effective)" = "$WORK"
                 test -z "$WORK" || test "$(nproc)" -le "$(nproc --all)"
                 test -z "$WORK" || ! taskset -c 0 true 2>/dev/null
-                test ! -e /tmp/opencode/marker
-                touch /tmp/opencode/marker
+                test ! -e /tmp/asscode/marker
+                touch /tmp/asscode/marker
                 printf '%s' '$HOME ${USER} *' > result
                 cat /run/asscode-scope/{memory.max,memory.swap.max,cpu.max}"#;
             let script = format!(
@@ -4304,7 +4319,9 @@ mod bash_apply {
             fs::write(dir.join("done.json"), serde_json::to_vec(&done).unwrap()).unwrap();
             fs::write(dir.join("log/output.log"), "exit status 0\n--- workspace changes ---\nnone").unwrap();
             let poll = || {
-                tools.bash_job(Parameters(JobArgs { id: id.into(), action: None, wait_secs: None })).unwrap();
+                tools
+                    .bash_job(Parameters(JobArgs { id: id.into(), action: None, wait_secs: None, all: false }))
+                    .unwrap();
                 let log = fs::read_to_string(store.path().join("audit.jsonl")).unwrap();
                 serde_json::from_str::<Value>(log.lines().last().unwrap()).unwrap()
             };

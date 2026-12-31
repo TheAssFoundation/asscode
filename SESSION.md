@@ -1,5 +1,15 @@
 # Session
 
+## 2026-12-31 · 1.0.49-6: short job list (AC-55), a word about the desktop's /tmp (AC-56), `/tmp/opencode` gone
+
+**Stage:** branch `ac-55-friction` (from `ac-54-session-tabs` d643ff8), made in an isolated worktree (`AgentScratch/asscode-dev/ac55`) from the kernel-foundry chat on the owner's word ("fix the friction full permission"; ask_owner: "Say so at once", "I install it", and "opencode dont exist on the pc anymore so erase whatever is causing that").
+
+**Done:** `crates/asscode-mcp/src/updates.rs`: `short_list` and `desktop_tmp_note`; `lib.rs`: `bash_job` list uses the short list unless `all: true`, a failed sandbox `bash` that says "No such file" gets the note. `/tmp/opencode` replaced: sandbox `--dir /tmp/asscode`, `CARGO_TARGET_DIR=/tmp/asscode/cargo-target`; Rust and Python tests use the ordinary temporary folder. Docs `docs/tools.md`, release notes `packaging/release-notes/v1.0.49-6.md`.
+
+**Checked:** three new unit tests; workspace tests on the desktop through `scripts/ram-cargo.sh`: all pass except AC-48 (known). **Clippy is not clean, not from this change:** `asscode-core/src/chat.rs:883` (range pattern), `asscode-app/src/layout.rs:103` and `ui_test.rs:2773` (collapsible if), from the window work before it; left for that chat.
+
+**Next:** see the BACKLOG rows; the live check of the installed package is in the row.
+
 ## 2026-12-29 · 1.0.48-1: two cores stay the owner's, build and vm scopes use the other threads (AC-51); built, not installed
 
 **Stage:** committed on `bundled-decisions`. The owner's computer is now a Ryzen 9 9950X3D (16 cores, 32 threads; thread N and N+16 share a core). Owner: "save me 2 rest is for work that leaves you guys 14 cores with threads too so only 28 threads".

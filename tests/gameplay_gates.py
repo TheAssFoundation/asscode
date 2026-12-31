@@ -162,5 +162,5 @@ def verify_queue(root, rule, report):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="asscode-gameplay-gates-", dir="/tmp/opencode") as directory:
+    with tempfile.TemporaryDirectory(prefix="asscode-gameplay-gates-") as directory:
         verify(Path(directory))
