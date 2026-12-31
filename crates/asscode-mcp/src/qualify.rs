@@ -1275,9 +1275,26 @@ async fn cases(exe: &Path, fixture: &Fixture, suite: &mut Suite<'_>, live_web: b
         "finds an archived note, only this workspace's",
         !listed
             && result.is_error != Some(true)
-            && text(&result).contains("older note] OSPREY build needs flag -Z9")
+            && text(&result).contains("older note, id ")
+            && text(&result).contains("] OSPREY build needs flag -Z9")
             && !text(&result).contains("another project"),
         text(&result),
+    );
+    // remember with replaces: the model's older note leaves what chats are given and is still found, marked
+    let (stale, _) = memory::add(&fixture.store, &workspace_real, "HERON state: the run is paused", "model")?;
+    let result =
+        call(&client, "remember", json!({"note": "HERON state: the run was started", "replaces": [stale.id]})).await?;
+    let given = memory::as_instructions(&fixture.store, &workspace_real);
+    let found = call(&client, "recall", json!({"query": "heron paused"})).await?;
+    suite.check(
+        "remember",
+        "a newer note retires the older one it replaces, which stays findable",
+        result.is_error != Some(true)
+            && text(&result).contains("retired")
+            && !given.contains("the run is paused")
+            && given.contains("the run was started")
+            && text(&found).contains(memory::SUPERSEDED),
+        format!("{} / {}", text(&result), text(&found)),
     );
     let result = call(&client, "recall", json!({"query": "filler", "limit": 3})).await?;
     suite.check(
