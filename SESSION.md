@@ -1,5 +1,17 @@
 # Session
 
+## 2026-12-31 16:47 EST: AC-57, the failures that keep coming back (1.0.50-1)
+
+Stage: built and tested in the worktree AgentScratch/asscode-dev/ac55, branch ac-57-failures.
+Done: every recurring failure named (BACKLOG AC-57). Four fixes: a path without its folder name is told which file was
+meant (lib.rs folder_hint); a failed sandbox command that needed pacman or the home folder is told so
+(updates.rs sandbox_note); the failures list no longer teaches AssCode's own refusals of older versions and pairs
+"later worked" only with the same program (failures.rs); remember takes replaces and recall shows ids (memory.rs
+supersede). Lesson: never run git stash or checkout in a sandbox command: the file changes come back, the .git part
+does not (cost one restore from the turn's undo folder).
+Next: package dist/v1050, tool check on the desktop, install, retire the stale notes with the new tool after AssCode
+is reopened (or by the store's command), switch off sharing of opencode's instructions.
+
 ## 2026-12-31 · 1.0.49-6: short job list (AC-55), a word about the desktop's /tmp (AC-56), `/tmp/opencode` gone
 
 **Stage:** branch `ac-55-friction` (from `ac-54-session-tabs` d643ff8), made in an isolated worktree (`AgentScratch/asscode-dev/ac55`) from the kernel-foundry chat on the owner's word ("fix the friction full permission"; ask_owner: "Say so at once", "I install it", and "opencode dont exist on the pc anymore so erase whatever is causing that").

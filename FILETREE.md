@@ -128,6 +128,8 @@ asscode/
 - packaging/release-notes/v1.0.43-1.md  # 1.0.43: sandbox memory limit named, stopped turns not forgotten, rule check at every way in
 - dist/failures/: logs and picture of 1.0.42-1; local, not in git
 - dist/note-limit/: build.sh, install.sh, test log of 1.0.47-1; local, not in git
+- dist/v1050/: build.sh, install.sh, logs of 1.0.50-1 (AC-57, the recurring failures); local, not in git
+- packaging/release-notes/v1.0.50-1.md: release notes of 1.0.50-1
 - dist/v1049-6/: build.sh, install.sh, logs of 1.0.49-6 (AC-55, AC-56); local, not in git
 - packaging/release-notes/v1.0.49-6.md: release notes of 1.0.49-6
 - dist/v1049/: build.sh, install.sh, logs of 1.0.49-1 (AC-52, the label wrap); local, not in git

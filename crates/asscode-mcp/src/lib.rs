@@ -735,6 +735,11 @@ pub struct RememberArgs {
         description = "true for a standing owner rule or a decision that must never be dropped to make room for newer notes (default false; pinned notes share 16 KiB)"
     )]
     pub pin: bool,
+    #[serde(default)]
+    #[schemars(
+        description = "Ids of older notes that this note makes obsolete (recall shows each note's id): they are no longer given to new chats and stay findable, marked as superseded. Use it whenever you save a newer state of something or find a note that is no longer true. Only a model's own, unpinned notes can be retired; the owner's and pinned ones are kept and you are told so"
+    )]
+    pub replaces: Vec<String>,
 }
 
 /// What `recall` answers.
@@ -754,7 +759,11 @@ fn recalled(found: &asscode_store::memory::Found) -> String {
     for hit in &found.hits {
         let older = if hit.older { ", older note" } else { "" };
         let body: String = hit.note.text.replace('\n', " ").chars().take(asscode_store::memory::NOTE_LIMIT).collect();
-        text.push_str(&format!("- [{}{older}] {body}\n", asscode_context::history::date(hit.note.time)));
+        text.push_str(&format!(
+            "- [{}{older}, id {}] {body}\n",
+            asscode_context::history::date(hit.note.time),
+            hit.note.id
+        ));
     }
     text
 }
@@ -844,10 +853,72 @@ impl AssCodeTools {
                 ok(text)
             }
             Err(reason) => {
+                // patch_files names the path in front of its reason; the others have it in their arguments.
+                let path = args["path"].as_str().or_else(|| reason.split_once(": ").map(|(name, _)| name));
+                let reason = self.with_folder_hint(path.unwrap_or_default().to_owned().as_str(), reason);
                 self.record(tool, args, "refused", &reason);
                 refused(reason)
             }
         }
+    }
+
+    /// A refusal of a path that does not start with one of the owner's folders says so, and names the file that was
+    /// probably meant. Until 1.0.50 the same slip came back as three different refusals ("no such file or folder in
+    /// the workspace", "not in your folders", "the policy hides this path"), none of which named the cause: 28 of 60
+    /// refused pictures and all 17 refused commits in the owner's records of December 2026.
+    pub(crate) fn with_folder_hint(&self, given: &str, reason: String) -> String {
+        match self.folder_hint(given) {
+            Some(hint) if !reason.contains("[AssCode]") => format!("{reason}\n{hint}"),
+            _ => reason,
+        }
+    }
+
+    fn folder_hint(&self, given: &str) -> Option<String> {
+        let profile = &self.state.profile;
+        let relative = self.relative(given).ok()?;
+        if relative.as_os_str().is_empty() || profile.in_folders(&relative) || profile.leads_to_folder(&relative) {
+            return None;
+        }
+        let (ws, view, roots) = (self.workspace(), self.view(), profile.folder_roots());
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut add = |candidate: PathBuf| {
+            if found.len() < 3
+                && !found.contains(&candidate)
+                && !view.hidden(&candidate)
+                && ws.join(&candidate).exists()
+            {
+                found.push(candidate);
+            }
+        };
+        for root in &roots {
+            // The path repeats the end of a folder's name (Documents/x for home/you/Documents), is meant from the
+            // folder itself, or from a project one level inside it (where a shell's `cd` had been).
+            let parts: Vec<Component> = root.components().collect();
+            for skip in 1..parts.len() {
+                if let Ok(rest) = relative.strip_prefix(parts[skip..].iter().collect::<PathBuf>()) {
+                    add(root.join(rest));
+                }
+            }
+            add(root.join(&relative));
+            for entry in fs::read_dir(ws.join(root)).into_iter().flatten().flatten().take(400) {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    add(root.join(entry.file_name()).join(&relative));
+                }
+            }
+        }
+        let names =
+            |paths: &[PathBuf]| paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ");
+        Some(format!(
+            "[AssCode] {given:?} does not start with one of your folders. {}",
+            match found.as_slice() {
+                [] => format!(
+                    "Every tool path starts with a folder's name (list \".\" to see them), for example {}/….",
+                    roots.first().map(|root| root.display().to_string()).unwrap_or_default()
+                ),
+                [one] => format!("Did you mean {}?", one.display()),
+                many => format!("It could be one of: {}.", names(many)),
+            }
+        ))
     }
 
     /// Serialize a group with edits and shell copy-back from parallel calls
@@ -2694,6 +2765,7 @@ impl AssCodeTools {
                 ok(text)
             }
             Err(reason) => {
+                let reason = self.with_folder_hint(args["path"].as_str().unwrap_or_default(), reason);
                 self.record("read_file", args, "refused", &reason);
                 refused(reason)
             }
@@ -2747,6 +2819,7 @@ impl AssCodeTools {
                 ok(text)
             }
             Err(reason) => {
+                let reason = self.with_folder_hint(args["path"].as_str().unwrap_or_default(), reason);
                 self.record("list_dir", args, "refused", &reason);
                 refused(reason)
             }
@@ -2984,6 +3057,9 @@ impl AssCodeTools {
         let outcome = self.run_bash(&args, &mut log);
         match outcome {
             Ok((mut text, success)) => {
+                if !success && !args.desktop {
+                    text.push_str(&updates::sandbox_note(&args.command, &text));
+                }
                 if !success && !args.desktop && text.contains("No such file") {
                     // A file a desktop command wrote under /tmp is not in the sandbox, whose /tmp is its own. Until
                     // 1.0.50 the model saw only "No such file" and had to work that out (owner, 31 Dec 2026).
@@ -3004,20 +3080,25 @@ impl AssCodeTools {
         description = "Save a short memory note for this workspace: a fact, decision or convention that later chats and jobs here should know (for example how to run the tests, or a decision the owner made). Notes are given to every later session in this workspace; the owner can see, edit and delete them. Do not save secrets or things that are obvious from the files."
     )]
     fn remember(&self, Parameters(args): Parameters<RememberArgs>) -> Result<CallToolResult, McpError> {
-        let log = json!({"chars": args.note.chars().count(), "pin": args.pin});
+        let log = json!({"chars": args.note.chars().count(), "pin": args.pin, "replaces": args.replaces.len()});
         let (store, workspace) = (&self.state.store, self.workspace());
         let result = asscode_store::memory::add(store, workspace, &args.note, "model")
             .and_then(|(note, new)| {
-                if args.pin && !note.pinned {
-                    asscode_store::memory::pin(store, workspace, &note.id, true)
-                        .map_err(|error| error.context("the note is saved but not pinned"))?;
-                    return Ok("saved and pinned; it stays when older notes make room".to_owned());
-                }
-                Ok(if new {
-                    "saved; later chats and jobs in this workspace will see this note".to_owned()
-                } else {
-                    "already saved (an identical note exists)".to_owned()
-                })
+                let said = (|| -> Result<String> {
+                    if args.pin && !note.pinned {
+                        asscode_store::memory::pin(store, workspace, &note.id, true)
+                            .map_err(|error| error.context("the note is saved but not pinned"))?;
+                        return Ok("saved and pinned; it stays when older notes make room".to_owned());
+                    }
+                    Ok(if new {
+                        "saved; later chats and jobs in this workspace will see this note".to_owned()
+                    } else {
+                        "already saved (an identical note exists)".to_owned()
+                    })
+                })()?;
+                let retired = asscode_store::memory::supersede(store, workspace, &note.id, &args.replaces)?;
+                let lines: Vec<String> = retired.iter().map(|(id, what)| format!("\n{id}: {what}")).collect();
+                Ok(format!("{said} (id {}){}", note.id, lines.concat()))
             })
             .map_err(|error| format!("{error:#}"));
         self.finish("remember", log, result)
@@ -3356,6 +3437,7 @@ impl AssCodeTools {
                 Ok(CallToolResult::success(vec![ContentBlock::image(data, mime), ContentBlock::text(note)]))
             }
             Err(reason) => {
+                let reason = self.with_folder_hint(log["path"].as_str().unwrap_or_default(), reason);
                 self.record("view_image", log, "refused", &reason);
                 refused(reason)
             }
@@ -3909,6 +3991,64 @@ mod bash_apply {
             record: None,
         };
         AssCodeTools::open(&config, &config.tools).unwrap()
+    }
+
+    /// A path without its folder in front is refused with the cause and with the file that was meant (AC-57).
+    #[test]
+    fn a_path_without_its_folder_is_told_which_file_was_meant() {
+        let (dir, store) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        let (docs, other) = (root.join("home/you/Documents"), root.join("srv/site"));
+        fs::create_dir_all(docs.join("game/packaging")).unwrap();
+        fs::create_dir_all(docs.join("tool")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(docs.join("game/packaging/PKGBUILD"), "x").unwrap();
+        fs::write(docs.join("game/BACKLOG.md"), "x").unwrap();
+        fs::write(docs.join("tool/BACKLOG.md"), "x").unwrap();
+        fs::write(docs.join("game/.env"), "KEY=1").unwrap();
+        let policy = store.path().join("policy.toml");
+        fs::write(&policy, format!("version = 1\nfolders = [{docs:?}, {other:?}]\n[commands]\n")).unwrap();
+        let config = JobConfig {
+            local: false,
+            policy,
+            store: store.path().to_path_buf(),
+            audit: store.path().join("audit.jsonl"),
+            tools: TOOLS.iter().map(|tool| tool.to_string()).collect(),
+            record: None,
+        };
+        let tools = AssCodeTools::open(&config, &config.tools).unwrap();
+        let ws = tools.workspace().to_path_buf();
+        let rel = |path: &Path| path.strip_prefix(&ws).unwrap().display().to_string();
+        let hint = |given: &str| tools.with_folder_hint(given, "no such file or folder in the workspace".into());
+        let one = hint("packaging/PKGBUILD");
+        assert!(
+            one.starts_with("no such file or folder in the workspace\n[AssCode] \"packaging/PKGBUILD\" does not start")
+        );
+        assert!(one.ends_with(&format!("Did you mean {}?", rel(&docs.join("game/packaging/PKGBUILD")))), "{one}");
+        assert!(
+            hint("Documents/game/BACKLOG.md")
+                .ends_with(&format!("Did you mean {}?", rel(&docs.join("game/BACKLOG.md"))))
+        );
+        let two = hint("BACKLOG.md");
+        assert!(
+            two.contains("It could be one of: ") && two.contains("game/BACKLOG.md") && two.contains("tool/BACKLOG.md")
+        );
+        let none = hint("nowhere/at/all.png");
+        assert!(
+            none.contains("Every tool path starts with a folder's name") && !none.contains("Did you mean"),
+            "{none}"
+        );
+        assert!(!hint(".env").contains(".env?"), "a hidden file is never named as a guess");
+        // A path that does start with a folder is refused for its own reason, with nothing added.
+        let inside = rel(&docs.join("game/missing.png"));
+        assert_eq!(hint(&inside), "no such file or folder in the workspace");
+        let refused = tools.read_file(Parameters(ReadArgs {
+            path: "packaging/PKGBUILD".into(),
+            start_line: None,
+            line_count: None,
+        }));
+        let text = format!("{:?}", refused.unwrap());
+        assert!(text.contains("Did you mean") && text.contains("game/packaging/PKGBUILD"), "{text}");
     }
 
     /// Two chats start a RAM command at the same moment: the second waits its turn and says so, neither is refused

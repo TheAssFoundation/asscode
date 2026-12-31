@@ -233,6 +233,27 @@ pub(crate) fn short_list(jobs: Vec<String>, keep: usize) -> String {
     lines.join("\n")
 }
 
+/// One line for a failed sandbox command whose error is the sandbox itself and not the work: the package manager has
+/// nothing to read there, and there is no home folder. The owner's notes and rules say "check with pacman -Q" and name
+/// files as ~/...; bash runs in the sandbox unless told otherwise, so these two came back in chat after chat (the
+/// package manager's alone in 9 turns of December 2026). `output` is what the command printed.
+pub(crate) fn sandbox_note(command: &str, output: &str) -> String {
+    let packages = ["/etc/pacman.conf could not be read", "/etc/makepkg.conf not found", "could not open database"];
+    if packages.iter().any(|line| output.contains(line)) {
+        return "\n[AssCode] The sandbox has no package database and no /etc/pacman.conf or /etc/makepkg.conf. Ask what \
+                is installed (pacman -Q, -Qo, -Ql) with desktop: true; build packages with a makepkg --config file of \
+                the project."
+            .into();
+    }
+    let home = command.contains("~/") || command.contains("$HOME") || command.contains("${HOME}");
+    if home && (output.contains("No such file or directory") || output.contains("cannot access")) {
+        return "\n[AssCode] The sandbox has no home folder: there ~ and $HOME are /tmp. Name the owner's files by their \
+                full path (/home/NAME/...), which is the same in the sandbox and on the desktop."
+            .into();
+    }
+    String::new()
+}
+
 /// One line for a failed sandbox command that names a file under /tmp which is on the desktop: the sandbox has a
 /// /tmp of its own. Empty when the command names no such file. `on_desktop` says whether a path exists there.
 pub(crate) fn desktop_tmp_note(command: &str, on_desktop: impl Fn(&Path) -> bool) -> String {
@@ -309,7 +330,7 @@ mod gone_tests {
 
 #[cfg(test)]
 mod friction_tests {
-    use super::{desktop_tmp_note, short_list};
+    use super::{desktop_tmp_note, sandbox_note, short_list};
     use std::path::Path;
 
     fn jobs() -> Vec<String> {
@@ -368,6 +389,24 @@ mod friction_tests {
         assert!(two.contains("/tmp/b.txt, /tmp/work/one/oracle.json are on the desktop"), "{two}");
         for quiet in ["cat /tmp/not-there", "ls /ram/tmp/x", "ls $W/tmp/x", "ls /tmp/", "ls /tmp", "echo hi"] {
             assert_eq!(desktop_tmp_note(quiet, there), "", "{quiet}");
+        }
+    }
+
+    #[test]
+    fn what_only_the_sandbox_lacks_is_said_once_and_only_then() {
+        let pacman =
+            sandbox_note("pacman -Q mesa", "error: config file /etc/pacman.conf could not be read: No such file");
+        assert!(pacman.contains("desktop: true") && pacman.contains("pacman -Q"), "{pacman}");
+        assert!(sandbox_note("makepkg -f", "==> ERROR: /etc/makepkg.conf not found.").contains("makepkg --config"));
+        let home = sandbox_note("cat ~/.config/x/y", "cat: /tmp/.config/x/y: No such file or directory");
+        assert!(home.contains("no home folder") && home.contains("/home/NAME/"), "{home}");
+        assert!(
+            sandbox_note("cd $HOME/Documents/p", "bash: cd: /tmp/Documents/p: No such file or directory").contains("~")
+        );
+        for (command, output) in
+            [("cat ~/x && false", "exit 1"), ("cargo test", "error[E0308]"), ("ls /nope", "No such file or directory")]
+        {
+            assert_eq!(sandbox_note(command, output), "", "{command}");
         }
     }
 }

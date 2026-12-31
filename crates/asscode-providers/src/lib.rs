@@ -1224,7 +1224,7 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
             given.text.push_str(&format!(
                 "\n\n# Packages changed on this machine lately\nFrom the package manager's log, newest last (the owner or \
                  another session may have installed something since you last looked; check before saying what is or \
-                 is not installed):\n{changes}"
+                 is not installed, with pacman -Q in a desktop command: the sandbox has no package database):\n{changes}"
             ));
         }
         if asscode_store::settings::load(&access.store).session_logs {

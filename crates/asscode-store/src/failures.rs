@@ -22,6 +22,9 @@ pub const REPEATED: usize = 2;
 const OFTEN: usize = 3;
 const RECENT_DAYS: u64 = 30;
 pub const HIDDEN: &str = "[hidden]";
+/// This build. A refusal of AssCode's own is told to new chats only while it was seen under the version in use: what
+/// an update fixed (a limit raised, a queue instead of a refusal) would otherwise be taught for another month.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Failure {
@@ -43,6 +46,9 @@ pub struct Failure {
     /// A command with the same program that succeeded later in the same turn.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub worked: String,
+    /// The version of AssCode it was last seen under (empty: before 1.0.50).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     /// The owner does not want to hear about it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignored: bool,
@@ -270,6 +276,7 @@ pub fn record(
             entry.runs.drain(..extra);
         }
         entry.last = now();
+        entry.version = VERSION.to_owned();
         entry.error = error.to_owned();
         if let Some(command) = short(command) {
             entry.command = command;
@@ -293,14 +300,24 @@ pub fn same_program(failed: &str, succeeded: &str) -> bool {
     program(failed).is_some_and(|name| program(succeeded) == Some(name))
 }
 
-/// Remember the command that succeeded after this failure.
+/// Remember the command that succeeded after this failure. Only when the error line is the same program's own
+/// ("tail: ..." and a later tail): until 1.0.50 any later command with the same first word counted, and a refusal by
+/// the sandbox was paired with whatever ran next ("no RAM slot" with an `ls`).
 pub fn worked(store: &Path, id: &str, command: &str) -> Result<()> {
-    let Some(command) = short(command) else { return Ok(()) };
+    let Some(short) = short(command) else { return Ok(()) };
+    let Some(name) = program(command).map(str::to_owned) else { return Ok(()) };
     change(store, |all| {
-        if let Some(entry) = all.iter_mut().find(|each| each.id == id) {
-            entry.worked = command;
+        if let Some(entry) = all.iter_mut().find(|each| each.id == id)
+            && entry.error.contains(&format!("{name}:"))
+        {
+            entry.worked = short;
         }
     })
+}
+
+/// Whether the error is a refusal of AssCode itself and not what a program printed.
+fn own(each: &Failure) -> bool {
+    !matches!(each.tool.as_str(), "bash" | "run_command") || each.error.starts_with("the sandbox refused")
 }
 
 /// The owner: fixed. It leaves the list, and counts from zero if it ever comes back.
@@ -348,6 +365,7 @@ pub fn as_instructions(store: &Path, workspace: &Path) -> String {
     let often: Vec<&Failure> = offenders(&all)
         .into_iter()
         .filter(|each| each.turns >= OFTEN && each.last >= since && each.places.iter().any(|place| place == workspace))
+        .filter(|each| !own(each) || each.version == VERSION)
         .take(5)
         .collect();
     if often.is_empty() {
@@ -442,6 +460,41 @@ mod tests {
         ignore(store, &id, false).unwrap();
         forget(store, &id).unwrap();
         assert!(fail("bash: line 5: foo: No such file", "c5/1").1.is_none(), "fixed: counts from zero");
+    }
+
+    /// AC-57: what an update of AssCode fixed is not taught to new chats, and a refusal is never paired with whatever
+    /// happened to run next.
+    #[test]
+    fn a_refusal_from_an_older_version_is_not_told_and_only_the_same_program_counts_as_what_worked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ws) = (dir.path(), Path::new("/projects/game"));
+        let limit = "a note can be at most 1000 characters; keep it to one fact or decision";
+        let slot = "the sandbox refused to run it: no RAM slot for ram_scope \"build\"";
+        let mut ids = Vec::new();
+        for run in ["a/1", "b/1", "c/1"] {
+            ids.push(record(store, "remember", limit, "", ws, run).unwrap().0);
+            ids.push(record(store, "bash", slot, "cargo build", ws, run).unwrap().0);
+            record(store, "bash", "tail: option used in invalid context -- 5", "tail -5 a b", ws, run).unwrap();
+        }
+        let told = as_instructions(store, ws);
+        assert!(told.contains("1000 characters") && told.contains("RAM slot") && told.contains("tail:"), "{told}");
+        // The same list as an older version left it: its own refusals are history, a program's error is not.
+        change(store, |all| all.iter_mut().for_each(|each| each.version = "1.0.49-1".into())).unwrap();
+        let told = as_instructions(store, ws);
+        assert!(!told.contains("1000 characters") && !told.contains("RAM slot") && told.contains("tail:"), "{told}");
+        assert_eq!(offenders(&load(store)).len(), 3, "the owner's list still has all three");
+        // It comes back under this version: told again.
+        record(store, "remember", limit, "", ws, "d/1").unwrap();
+        assert!(as_instructions(store, ws).contains("1000 characters"));
+        // What worked: an `ls` after a refused build is no answer to the refusal; a later tail is one to tail's error.
+        worked(store, &ids[1], "ls -la /dev/dri").unwrap();
+        worked(store, &ids[1], "cargo build").unwrap();
+        let all = load(store);
+        assert!(all.iter().all(|each| each.worked.is_empty()), "{all:?}");
+        let tail = all.iter().find(|each| each.error.starts_with("tail:")).unwrap().id.clone();
+        worked(store, &tail, "cat x").unwrap();
+        worked(store, &tail, "tail -n 5 a").unwrap();
+        assert_eq!(load(store).iter().find(|each| each.id == tail).unwrap().worked, "tail -n 5 a");
     }
 
     #[test]

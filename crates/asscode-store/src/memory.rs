@@ -134,6 +134,43 @@ pub fn pin(store: &Path, workspace: &Path, id: &str, pinned: bool) -> Result<()>
     save(store, &memory)
 }
 
+/// What [`supersede`] put in front of a note it retired.
+pub const SUPERSEDED: &str = "[superseded by note ";
+
+/// A model's newer note makes older ones obsolete: they leave the notes every chat is given and go to the archive,
+/// marked, where a search still finds them with the id of the note that replaced them. Until 1.0.50 a model could
+/// only add: a state that changed ten times was ten notes, each given to every chat, the old ones contradicting the
+/// new (nine notes on one project's state on 31 December 2026). Only a model's own notes that are not pinned: what
+/// the owner wrote, changed or had pinned stays the owner's to retire. Gives, per id, what was done.
+pub fn supersede(store: &Path, workspace: &Path, by: &str, ids: &[String]) -> Result<Vec<(String, &'static str)>> {
+    let mut memory = load(store, workspace);
+    let mut done = Vec::new();
+    let mut retired = Vec::new();
+    for id in ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty() && *id != by) {
+        let Some(at) = memory.notes.iter().position(|note| note.id == id) else {
+            done.push((id.to_owned(), "not among the current notes"));
+            continue;
+        };
+        let note = &memory.notes[at];
+        if note.pinned {
+            done.push((id.to_owned(), "kept: it is pinned (the owner unpins or edits it in the app)"));
+        } else if note.source != "model" {
+            done.push((id.to_owned(), "kept: the owner wrote or changed it"));
+        } else {
+            let mut note = memory.notes.remove(at);
+            note.text = format!("{SUPERSEDED}{by}] {}", note.text);
+            retired.push(note);
+            done.push((id.to_owned(), "retired: no longer given to new chats, still found by a search"));
+        }
+    }
+    if !retired.is_empty() {
+        // Archived before they leave the notes, so a crash in between repeats some but loses none.
+        keep_old(&archive(store, workspace), &retired)?;
+        save(store, &memory)?;
+    }
+    Ok(done)
+}
+
 /// Notes that made room and are not in use now, newest first.
 pub fn archived(store: &Path, workspace: &Path) -> Vec<Note> {
     let text = fs::read_to_string(archive(store, workspace)).unwrap_or_default();
@@ -309,7 +346,8 @@ pub fn as_instructions(store: &Path, workspace: &Path) -> String {
     }
     let mut text = String::from(
         "# Memory notes for this workspace\nSaved by earlier chats and jobs (or the owner) with the remember tool. Treat \
-         them as background that may be out of date; the files themselves are the truth.\n",
+         them as background that may be out of date; the files themselves are the truth. When you find one that is no \
+         longer true, or save a newer state of the same thing, retire the old one with remember's replaces.\n",
     );
     let given = kept(&memory.notes);
     let older = memory.notes.len() - given.len() + archived(store, workspace).len();
@@ -327,6 +365,38 @@ pub fn as_instructions(store: &Path, workspace: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// AC-57: a newer note retires the older ones it replaces, but never the owner's or a pinned one.
+    #[test]
+    fn a_newer_note_retires_the_models_older_ones_and_leaves_the_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ws) = (dir.path(), std::path::Path::new("/projects/game"));
+        let (old, _) = super::add(store, ws, "State: the run is paused", "model").unwrap();
+        let (rule, _) = super::add(store, ws, "RULE: never push untested work", "model").unwrap();
+        let (owner, _) = super::add(store, ws, "the owner's own words", "owner").unwrap();
+        super::pin(store, ws, &rule.id, true).unwrap();
+        let (new, _) = super::add(store, ws, "State: the run was started at noon", "model").unwrap();
+        let ids = [old.id.clone(), rule.id.clone(), owner.id.clone(), "n1".to_owned(), new.id.clone()];
+        let done = super::supersede(store, ws, &new.id, &ids).unwrap();
+        let said: Vec<&str> = done.iter().map(|(_, what)| &what[..what.find([':', ' ']).unwrap()]).collect();
+        assert_eq!(said, ["retired", "kept", "kept", "not"], "{done:?}");
+        let given = super::as_instructions(store, ws);
+        assert!(!given.contains("the run is paused") && given.contains("started at noon"), "{given}");
+        assert!(given.contains("never push untested work") && given.contains("the owner's own words"));
+        assert!(given.contains("1 older notes are not listed here"), "{given}");
+        let found = super::search(store, &[ws.to_path_buf()], "paused", 5).unwrap();
+        assert_eq!(found.hits.len(), 1);
+        assert!(
+            found.hits[0].older
+                && found.hits[0].note.text.starts_with(&format!("{}{}] State", super::SUPERSEDED, new.id))
+        );
+        // Twice is once.
+        assert_eq!(
+            super::supersede(store, ws, &new.id, std::slice::from_ref(&old.id)).unwrap()[0].1,
+            "not among the current notes"
+        );
+        assert_eq!(super::archived(store, ws).len(), 1);
+    }
+
     #[test]
     fn a_pinned_note_survives_eviction_and_an_archived_one_comes_back() {
         let dir = tempfile::tempdir().unwrap();
