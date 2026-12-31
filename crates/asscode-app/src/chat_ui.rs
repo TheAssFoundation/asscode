@@ -1626,7 +1626,8 @@ pub fn build(
             answering.set(busy);
             let undoable = chat.as_ref().map_or(0, |chat| chat::undoable(&store, &chat.id));
             send.set_sensitive(active.is_some());
-            send.set_label(if busy { "Send correction" } else { "Send" });
+            send.set_label(if busy { "Queue" } else { "Send" });
+            send.set_tooltip_text(Some(if busy { "Waits until this answer finishes; it never interrupts the model" } else { "Send" }));
             send.set_tooltip_text(Some(if busy {
                 "Send live or queue an automatic follow-up (Ctrl+Enter)"
             } else {

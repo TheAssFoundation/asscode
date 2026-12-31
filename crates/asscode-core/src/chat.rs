@@ -396,13 +396,8 @@ pub fn submit_busy(store: &Path, id: &str, text: &str, files: &[Attachment]) -> 
     }
     let turn = turns(store, id).last().context("no active turn")?.0;
     let inbox = path.join("follow-ups");
+    // Every message waits for this answer to finish. Nothing is put into a running answer or a tool result.
     let waiting = queued(&inbox)?;
-    let first = fs::read_to_string(path.join("run-start")).ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(turn);
-    let backlog = waiting.iter().any(|p| queued_for(p, first, turn));
-    if files.is_empty() && text.trim().chars().count() <= 2000 && !backlog {
-        steer(store, id, text)?;
-        return Ok(Some("Correction saved for the next tool result or automatic follow-up."));
-    }
     let _ = displayed_message(text, files)?;
     attachment::validate(files, load(store, id)?.provider)?;
     fs::create_dir_all(&inbox)?;
@@ -872,32 +867,37 @@ fn automatic_chat_followups() -> Result<()> {
     let path = store.join("test.txt");
     fs::write(&path, "snapshot")?;
     let mut calls = 0;
+    let mut prompts: Vec<String> = Vec::new();
     let status = work(store, &id, first, |job, turn, _, _| {
         calls += 1;
+        prompts.push(job.prompt.clone());
         match calls {
             1 => {
+                // Nothing is put into the running answer: each message waits for the answer to finish.
                 submit_busy(store, &id, "late correction", &[]).unwrap().unwrap();
                 submit_busy(store, &id, "with file", &[Attachment::read(&path).unwrap()]).unwrap().unwrap();
                 fs::remove_file(&path).unwrap();
                 submit_busy(store, &id, &"x".repeat(2300), &[]).unwrap().unwrap();
+                assert!(!job.prompt.contains("late correction"), "a queued message reached the running answer");
             }
-            2 => {
-                assert!(job.prompt.contains("late correction") && job.prompt.contains("snapshot"));
+            2 | 3 | 4 => {
+                if calls == 2 {
+                    submit_busy(store, &id, "missed", &[]).unwrap().unwrap();
+                }
             }
-            3 => {
-                assert_eq!(job.prompt, "x".repeat(2300));
-                submit_busy(store, &id, "missed", &[]).unwrap().unwrap();
-            }
-            4 => {
-                assert!(job.prompt.contains("missed"));
-                submit_busy(store, &id, "live", &[]).unwrap().unwrap();
+            5 => {
                 updates::acknowledge(&updates::pending(turn));
             }
             _ => panic!("duplicate delivery"),
         }
         Ok("answer".into())
     })?;
-    assert_eq!((status, calls, queued_count(store, &id)?), (0, 4, 0));
+    let all = prompts.join("\n---\n");
+    assert!(all.contains("late correction") && all.contains("snapshot"), "file message not delivered: {all}");
+    assert_eq!(all.matches("late correction").count(), 1, "delivered twice");
+    assert!(all.contains("missed"), "message sent during a follow-up was lost");
+    assert_eq!(status, 0);
+    assert_eq!(queued_count(store, &id)?, 0);
     assert!(submit_busy(store, &id, "idle", &[])?.is_none());
     let next = send(store, &id, "again")?;
     assert_eq!(

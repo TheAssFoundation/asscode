@@ -1194,22 +1194,18 @@ fn desktop_commits_real_operator_actions() {
     };
     wait_for(|| expanders().len() == 1 && view_text().contains("Working on it."));
     let send_correction = widget::<gtk::Button>(&root, "chat-send");
-    assert_eq!(send_correction.label().as_deref(), Some("Send correction"));
+    assert_eq!(send_correction.label().as_deref(), Some("Queue"));
     input.buffer().set_text("Also check the empty case");
     send_correction.emit_clicked();
-    wait_for(|| {
-        widget::<gtk::Label>(&root, "chat-hint").text().contains("Correction pending")
-            && view_text().contains("Also check the empty case")
-    });
+    wait_for(|| asscode_core::chat::queued_count(&store, &live_chat.id).unwrap() == 1);
+    assert_eq!(input.buffer().char_count(), 0);
     assert_eq!(asscode_core::chat::turns(&store, &live_chat.id).len(), 1);
-    let corrections = asscode_mcp::updates::pending(&live_dir);
-    assert_eq!(corrections.len(), 1);
-    asscode_mcp::updates::acknowledge(&corrections);
-    wait_for(|| widget::<gtk::Label>(&root, "chat-hint").text().contains("Correction sent"));
+    // Queued, never put into the running answer's tool results.
+    assert!(asscode_mcp::updates::pending(&live_dir).is_empty(), "a queued message reached the running answer");
     input.buffer().set_text(&"q".repeat(2200));
     send_correction.emit_clicked();
     assert_eq!(input.buffer().char_count(), 0);
-    assert_eq!(asscode_core::chat::queued_count(&store, &live_chat.id).unwrap(), 1);
+    assert_eq!(asscode_core::chat::queued_count(&store, &live_chat.id).unwrap(), 2);
     input.buffer().set_text("check my attachments");
     drop_draft_files(&root, sandbox.path());
     let keys = input
