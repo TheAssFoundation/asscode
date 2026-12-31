@@ -99,8 +99,11 @@ struct Row {
 /// A row whose one-line title is cut with "…" instead of widening the window.
 fn expander(title: &str, name: &str) -> gtk::Expander {
     let label = gtk::Label::new(Some(title));
+    // The natural width is capped, so a long path or command is cut with "…" rather than widening the window.
+    label.set_max_width_chars(56);
     label.set_ellipsize(pango::EllipsizeMode::End);
     label.set_xalign(0.0);
+    label.set_tooltip_text(Some(title));
     let expander = gtk::Expander::builder().label_widget(&label).build();
     expander.set_widget_name(name);
     expander.add_css_class(name);
@@ -112,6 +115,7 @@ fn retitle(expander: &gtk::Expander, title: &str) {
         && label.text() != title
     {
         label.set_text(title);
+        label.set_tooltip_text(Some(title));
     }
 }
 
@@ -171,6 +175,8 @@ impl Row {
             detail.set_xalign(0.0);
             detail.set_wrap(true);
             detail.set_wrap_mode(pango::WrapMode::WordChar);
+            // Wrapped inside a capped width: a long path breaks onto more lines instead of widening the window.
+            detail.set_max_width_chars(72);
             detail.set_selectable(true);
             detail.add_css_class("monospace");
             detail.set_margin_start(18);

@@ -675,6 +675,9 @@ pub fn build(
     inner.append(&selection);
     let about = label("", "muted");
     about.set_widget_name("chat-about");
+    about.set_xalign(0.0);
+    about.set_max_width_chars(72);
+    about.set_ellipsize(pango::EllipsizeMode::End);
     inner.append(&about);
     let tools = tool_tree::ToolTree::new();
     inner.append(&tools.root);
@@ -1042,7 +1045,7 @@ pub fn build(
                 _ => None,
             };
             selection.set_visible(matches!(active, Some(Tab::Draft)));
-            about.set_text(&match (&active, &started) {
+            let line = match (&active, &started) {
                 (None, _) => "No chat open. Press + New chat, or pick an earlier one from Open chat….".to_owned(),
                 (Some(Tab::Draft), _) => "Pick who to talk to, then write your first message. The provider and tools stay fixed for this chat; \
                     older messages may be shortened to fit."
@@ -1072,7 +1075,10 @@ pub fn build(
                     format!("{} · {model} · {tools} · started {}", provider_name(chat.provider), date(chat.created))
                 }
                 (Some(Tab::Chat(_)), None) => "This chat can no longer be read.".to_owned(),
-            });
+            };
+            // The line is cut with "…" when it is long; the whole line is in the tooltip.
+            about.set_text(&line);
+            about.set_tooltip_text(Some(&line));
             if matches!(active, Some(Tab::Draft)) {
                 show_models();
             }
