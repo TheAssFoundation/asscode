@@ -8,7 +8,7 @@
 
 **Checked:** three new unit tests; workspace tests on the desktop through `scripts/ram-cargo.sh`: all pass except AC-48 (known). **Clippy is not clean, not from this change:** `asscode-core/src/chat.rs:883` (range pattern), `asscode-app/src/layout.rs:103` and `ui_test.rs:2773` (collapsible if), from the window work before it; left for that chat.
 
-**Next:** see the BACKLOG rows; the live check of the installed package is in the row.
+**Installed** 31 Dec 16:33 EST by pkexec from the kernel-foundry chat (owner: "I install it"); all 240 tool checks pass before and after (`dist/v1049-6/qualify-desktop.log`, `qualify-installed.log`). The open AssCode still runs the old tool server: the two changes show after it is closed and opened again. **Next:** after the reopen, `bash_job` action list in a long chat (short), and a sandbox `cat` of a file that is only in the desktop's /tmp (the note). Going back: `pkexec pacman -U ~/Documents/asscode/dist/asscode-1.0.49-5-x86_64.pkg.tar.zst`.
 
 ## 2026-12-29 · 1.0.48-1: two cores stay the owner's, build and vm scopes use the other threads (AC-51); built, not installed
 
