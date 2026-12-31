@@ -9,8 +9,13 @@ meant (lib.rs folder_hint); a failed sandbox command that needed pacman or the h
 "later worked" only with the same program (failures.rs); remember takes replaces and recall shows ids (memory.rs
 supersede). Lesson: never run git stash or checkout in a sandbox command: the file changes come back, the .git part
 does not (cost one restore from the turn's undo folder).
-Next: package dist/v1050, tool check on the desktop, install, retire the stale notes with the new tool after AssCode
-is reopened (or by the store's command), switch off sharing of opencode's instructions.
+Installed 16:56 EST (pkexec pacman -U dist/asscode-1.0.50-1-x86_64.pkg.tar.zst; back: the 1.0.49-6 package beside it).
+Tool check of the packaged program on the desktop: 241 of 241 (dist/v1050/qualify-desktop.log). Notes: 32 stale ones
+retired to the archive (marked "[superseded by note ID]"), 4 current ones written, 3 facts corrected; copies of the note
+files before: AgentScratch/asscode-dev/notes-before-ac57. opencode's instructions are no longer shared.
+Next: after AssCode is closed and reopened, see live: the folder hint on a path without its folder, the sandbox line
+on a failed pacman, the shorter failures list, remember with replaces. Owner rules section 13 still names
+/tmp/opencode (the owner's to change; text proposed). Branch ac-54-session-tabs is not pushed (another chat's work).
 
 ## 2026-12-31 · 1.0.49-6: short job list (AC-55), a word about the desktop's /tmp (AC-56), `/tmp/opencode` gone
 
