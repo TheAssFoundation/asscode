@@ -273,7 +273,8 @@ pub fn build(
     inner.append(&state);
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
     list.set_widget_name("github-items");
-    let left = gtk::ScrolledWindow::builder().min_content_width(120).min_content_height(90).vexpand(true).child(&list).build();
+    let left =
+        gtk::ScrolledWindow::builder().min_content_width(120).min_content_height(90).vexpand(true).child(&list).build();
     left.set_hscrollbar_policy(gtk::PolicyType::Never);
     let text = gtk::TextView::builder()
         .editable(false)

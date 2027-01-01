@@ -40,7 +40,12 @@ After owner acceptance, publish and verify the GitHub release below, then run `s
 
 ### Finish an approved release from Arch
 
-After the package tests and main CI pass, use a clean checkout of the approved packaging
+There is no CI workflow (Arch-only scope), so run its checks on the Arch machine first: `cargo fmt --all --check`,
+`cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, the Python suites in
+`tests/`, `usage-meter/tests` and `unreal-guard/tests`, and the window tests (`cargo test -p asscode-app -- --ignored`, one
+at a time on a private display).
+
+After those and the package tests pass, use a clean checkout of the approved packaging
 commit with its parent present. Run `scripts/finish-release.sh FULL_PACKAGING_COMMIT_SHA`
 with your signed-in GitHub CLI and your usual AUR key. This publishes to both repositories.
 The script checks the source pin, creates the tag if absent, waits for the release workflow,

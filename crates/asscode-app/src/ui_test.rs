@@ -2790,14 +2790,15 @@ fn every_page_fits_every_tile() {
         "{}\n\n```sh\ncargo test --locked --workspace -- --ignored --exact ui::tests::every_page_fits_every_tile --nocapture\n```\nDone.",
         "The layout follows the window, so long paragraphs wrap and nothing is cut off at the side. ".repeat(12)
     );
-    fs::write(dir.join("stream.txt"), format!("[tool: bash {{\"command\":\"{}\"}}]\n{answer}", "x/".repeat(90))).unwrap();
+    fs::write(dir.join("stream.txt"), format!("[tool: bash {{\"command\":\"{}\"}}]\n{answer}", "x/".repeat(90)))
+        .unwrap();
     let messages = store.join("chats").join(&made.id).join("messages.jsonl");
     let mut log = fs::read_to_string(&messages).unwrap();
     let message = chat::Message { role: "model".into(), text: answer, time: 1797070002, turn: Some(turn) };
     log.push_str(&serde_json::to_string(&message).unwrap());
     log.push('\n');
     fs::write(&messages, log).unwrap();
-    chat::save_tabs(&store, &[made.id.clone()]).unwrap();
+    chat::save_tabs(&store, std::slice::from_ref(&made.id)).unwrap();
     chat::save_focus(&store, Some(&made.id)).unwrap();
     let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
     app.register(gio::Cancellable::NONE).unwrap();
@@ -3017,11 +3018,11 @@ fn session_tabs() {
     let gestures = first_pair.observe_controllers();
     let mut fired = 0;
     for i in 0..gestures.n_items() {
-        if let Some(click) = gestures.item(i).and_then(|c| c.downcast::<gtk::GestureClick>().ok()) {
-            if click.button() == 3 {
-                click.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
-                fired += 1;
-            }
+        if let Some(click) = gestures.item(i).and_then(|c| c.downcast::<gtk::GestureClick>().ok())
+            && click.button() == 3
+        {
+            click.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+            fired += 1;
         }
     }
     assert_eq!(fired, 1, "the tab has one click gesture");

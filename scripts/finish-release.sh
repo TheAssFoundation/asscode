@@ -28,9 +28,13 @@ current() {
     [[ $(api commits/main --jq .sha) == "$head" ]] || die 'GitHub main differs from the approved commit.'
 }
 current
-ci=$(gh run list --repo "$repo" --workflow ci.yml --event push --branch main --commit "$head" \
-    --limit 1 --json conclusion --jq '.[0].conclusion')
-[[ $ci == success ]] || die "Main CI has not passed for $head. Check Actions and rerun after success."
+# The CI workflow was removed on 29 December 2026 (Arch-only scope); docs/releasing.md lists the checks to run here instead.
+# If the commit has one again, it must have passed.
+if git cat-file -e "$head:.github/workflows/ci.yml" 2>/dev/null; then
+    ci=$(gh run list --repo "$repo" --workflow ci.yml --event push --branch main --commit "$head" \
+        --limit 1 --json conclusion --jq '.[0].conclusion')
+    [[ $ci == success ]] || die "Main CI has not passed for $head. Check Actions and rerun after success."
+fi
 scripts/aur-publish.sh --check
 existing=$(api "git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
 if [[ -z $existing ]]; then

@@ -10,7 +10,6 @@ asscode/
 ├── tests/local_command.py     # Opt-in installed model command correction test
 ├── tests/local_dispatch.py    # Loopback request counter, races and incomplete replies
 ├── AGENTS.md                  # Proposed architecture and troubleshooting map, pending owner approval
-├── .github/workflows/ci.yml   # CI: fmt, clippy -D warnings, build, tests (GTK under Xvfb), red-team suites
 ├── .github/workflows/release.yml # On a v* tag: tarball, SHA256, Sigstore build provenance, GitHub release
 ├── rustfmt.toml               # max_width 120
 ├── .gitignore                 # Build/state exclusions

@@ -880,7 +880,7 @@ fn automatic_chat_followups() -> Result<()> {
                 submit_busy(store, &id, &"x".repeat(2300), &[]).unwrap().unwrap();
                 assert!(!job.prompt.contains("late correction"), "a queued message reached the running answer");
             }
-            2 | 3 | 4 => {
+            2..=4 => {
                 if calls == 2 {
                     submit_busy(store, &id, "missed", &[]).unwrap().unwrap();
                 }

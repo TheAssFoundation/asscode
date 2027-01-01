@@ -696,7 +696,8 @@ pub fn build(
     markdown::setup(&view.buffer());
     let follow = gtk::CheckButton::with_label("Follow new output while the agent replies");
     follow.set_widget_name("chat-follow");
-    let transcript = gtk::ScrolledWindow::builder().child(&view).min_content_height(110).vexpand(true).hexpand(true).build();
+    let transcript =
+        gtk::ScrolledWindow::builder().child(&view).min_content_height(110).vexpand(true).hexpand(true).build();
     markdown::fit_code_boxes(&view, &transcript);
     // Over the conversation: back to its end, and at its start the messages that are not laid out.
     let over = gtk::Overlay::builder().child(&transcript).build();
@@ -1026,7 +1027,9 @@ pub fn build(
             }
             title_line.set_text(&match &active {
                 Some(Tab::Draft) => "New chat".to_owned(),
-                Some(Tab::Chat(id)) => chat::load(&store, id).map(|chat| chat.title).unwrap_or_else(|_| "Missing chat".into()),
+                Some(Tab::Chat(id)) => {
+                    chat::load(&store, id).map(|chat| chat.title).unwrap_or_else(|_| "Missing chat".into())
+                }
                 None => String::new(),
             });
             let chats = chat::list(&store);

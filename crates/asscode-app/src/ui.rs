@@ -230,7 +230,10 @@ fn meter_row(meter: &asscode_providers::admission::Meter, wide: bool) -> gtk::Wi
     let text = vertical(2);
     text.set_hexpand(true);
     text.append(&label(&name, "meter-name"));
-    text.append(&label(&[left.as_str(), &meter.note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("  •  "), "muted"));
+    text.append(&label(
+        &[left.as_str(), &meter.note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("  •  "),
+        "muted",
+    ));
     row.append(&text);
     row.upcast()
 }
@@ -2587,7 +2590,11 @@ impl Widgets {
         } else {
             "Supervisor stopped"
         };
-        self.service.set_icon_name(if view.online { "media-playback-stop-symbolic" } else { "media-playback-start-symbolic" });
+        self.service.set_icon_name(if view.online {
+            "media-playback-stop-symbolic"
+        } else {
+            "media-playback-start-symbolic"
+        });
         self.service.set_tooltip_text(Some(&format!(
             "{} — click to {}",
             state_text,
