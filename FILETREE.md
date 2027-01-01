@@ -19,6 +19,9 @@ asscode/
 ├── crates/
 │   ├── asscode-app/           # GTK desktop: Chat (chat_ui.rs), Memory (memory_ui.rs), Folders (folders_ui.rs + folders.rs, the managed policy), shared context settings (context_ui.rs), the GitHub page and sign-in (github_ui.rs), messages models show or speak (announce.rs), notifications (notify.rs), questions (questions_ui.rs), supervisor autostart, jobs, dialogs; assets/ (logo SVG + built-in 128 px PNG for the toolbar button)
 │   │   ├── src/ui.rs           # Main window, running build in the title bar, navigation and settings
+│   │   ├── src/ui/            # One file per page and per part of the window: rail, tasks, handoffs, compose, settings, sign_ins; show.rs draws a new state, worker.rs runs actions
+│   │   ├── src/widgets.rs      # Small widgets every page uses: labels, dates, rows, editors, notices
+│   │   ├── src/chat_ui/       # The chat page by part: tabs, setup, conversation, reading, sending, actions, and the files below
 │   │   ├── src/backend/automatic.rs # The high, normal and low priority folders, and Automatic self assign
 │   │   ├── src/chat_ui/tool_tree.rs # All tool calls of a chat in one closed tree at the top
 │   │   ├── src/chat_ui/composer.rs # The message box: grows with its text, resized with a handle
@@ -29,7 +32,7 @@ asscode/
 │   │   ├── src/text_size.rs    # Window-wide text size (scales this process's GTK font setting)
 │   │   ├── src/fit.rs          # wrapping rows, scrolling pages, panes that turn: the window takes any size
 │   │   ├── src/ring.rs         # round plan gauges
-│   │   └── src/ui_test.rs      # GTK interaction and window checks
+│   │   └── src/ui_test.rs      # GTK interaction and window checks; the long operator test by subject in src/ui_test/
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
 │   ├── asscode-core/          # Lifecycle, scheduling, worker supervision, chats (chat.rs), evidence pages (evidence.rs), finish check against BACKLOG.md (finish.rs)
@@ -43,6 +46,8 @@ asscode/
 │   │   ├── src/github.rs      # GitHub for the owner through gh: read, clone, reviewed push, pull requests
 │   │   └── src/job.rs         # Plan restoration, usage readings, result contracts and advisory review
 │   ├── asscode-mcp/           # stdio MCP tool server, checkpoints/diff/undo, parallel workspace scan (scan.rs), shared visibility rules, symbolic-link resolution and the owner's access report (access.rs), web helper (web/asscode_web.py), qualification suite, client of its own server for local models (client.rs)
+│   │   ├── src/{files,search,shell,overlay,owner,notes,web}.rs # The tools by family; lib.rs joins them and serves
+│   │   ├── src/qualify.rs     # Runs the tool checks; the checks by subject in src/qualify/
 │   │   ├── src/background.rs  # Detached sandbox and desktop jobs, cancellation requests, log tails and exit receipts
 │   │   ├── src/checks.rs      # Shared live and final check interpretation and display of command outcomes
 │   │   ├── src/patch.rs       # Preflight, preview, grouped write and undo for multi-file edits
@@ -59,9 +64,6 @@ asscode/
 │   │   └── src/desktop.rs     # Opt-in host Bash, session environment, process-group supervision and output capture
 │   └── asscode-store/         # SQLite handoffs, sessions, command approvals, owner settings (settings.rs), memory notes (memory.rs), owner questions (questions.rs), folders to open for open_path (opens.rs), messages for tell_owner (announcements.rs)
 ├── docs/                      # Purpose, architecture, policy, providers, tools (MCP); screenshots/ for the README
-│   ├── aur-preflight-1.0.4.md # AssCode 6d01095 release build, staged payload and outstanding AUR checks
-│   ├── github-review-push.md  # Proposed one-time owner approval for a reviewed GitHub push
-│   ├── enginewire-review.html # Live test blockers, token handling evidence and provider checklist
 │   ├── gate5-review.html      # Self-contained Gate 5 development evidence and remaining host checks
 │   ├── screenshots/attachments.png # Chat file selection and picture thumbnail
 │   ├── screenshots/decision.png # Opaque decision panel
@@ -96,8 +98,7 @@ asscode/
 │   │   ├── batch.cpp          # Dispatch the compute shader on a hardware Vulkan device and return digest words
 │   │   └── sha256.comp        # SHA-256 compression, one padded message per invocation
 │   ├── finish-release.sh      # Verify the reviewed release, tag it, check GitHub provenance and publish the AUR recipe
-│   ├── check-shared-context.sh # Owner-side check of the shared context rules and CLIs, apart from the installed AssCode
-│   └── enginewire-check.sh    # Owner-side release pair preflight and isolated desktop test stages
+│   └── check-shared-context.sh # Owner-side check of the shared context rules and CLIs, apart from the installed AssCode
 └── tests/                     # Kernel, gameplay contracts, red team, recovery, sessions, web helper, fake_ollama.py (CI only)
     ├── gate5_budget.py        # Synthetic depleted meter and two queued provider steps, no model requests
     └── gate5_providers.py     # Opt-in installed desktop test with both plan providers and reciprocal reviews
@@ -147,3 +148,4 @@ asscode/
 - dist/bundled-decisions/: window pictures, logs and test script of 1.0.40-1; local, not in git
 - dist/long-chat/: evidence of 1.0.39-1 (review.html, test.sh for window tests on an invisible display, build.sh, install.sh, undo.sh, logs, pictures, clip); local, not in git
 - dist/root-folders/: logs and install script of 1.0.35-1; local, not in git
+- packaging/release-notes/v1.0.54-1.md  # 1.0.54: the first refactor, nothing changes in use

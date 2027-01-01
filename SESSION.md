@@ -1,5 +1,15 @@
 # Session
 
+## 2027-01-01 EST: AC-63, the first refactor (1.0.54-1)
+
+Moves only. Where things are now: one file per page under `crates/asscode-app/src/ui/`, the chat page by part under
+`chat_ui/`, one module per tool family in `crates/asscode-mcp/src/` (files, search, shell, overlay, owner, notes, web),
+the tool checks by subject under `qualify/`, the long window test by subject under `ui_test/`. Near-copies left apart on
+purpose are named in commit e9aad15. Checks: `dist/refactor/verify.sh NAME` (everything), `tools.sh NAME` (241 tool
+checks by name), `copy.sh` (opens a copy of the real store with old and new code and compares all that is shown).
+Next: the owner picks from the "what could go" list in `dist/refactor/review.html`; nothing is deleted before that.
+Going back: asscode-1.0.53-1 in dist/.
+
 ## 2027-01-01 EST: AC-62, chat polish (1.0.53-1)
 
 The tint is a text tag (`owner`) with the desktop's accent at 18 %, read once when the window opens, so a changed accent
