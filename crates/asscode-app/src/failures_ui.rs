@@ -42,7 +42,7 @@ fn row(each: &Failure) -> (gtk::Box, gtk::Box) {
             line.append(&selectable(&format!("{what}{command}"), "muted"));
         }
     }
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let buttons = crate::fit::row(6);
     line.append(&buttons);
     (line, buttons)
 }

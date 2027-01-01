@@ -49,7 +49,7 @@ pub fn build(
     add.add_css_class("suggested-action");
     add.set_halign(gtk::Align::Start);
     add.set_tooltip_text(Some("Choose a folder models may work in"));
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let actions = crate::fit::row(8);
     actions.append(&add);
     let check = gtk::Button::with_label("Check access");
     check.set_widget_name("check-folder-access");
@@ -147,7 +147,7 @@ pub fn build(
                 list.append(&empty);
             }
             for (index, folder) in folders.into_iter().enumerate() {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let row = crate::fit::row(10);
                 for set in [
                     gtk::Box::set_margin_top,
                     gtk::Box::set_margin_bottom,

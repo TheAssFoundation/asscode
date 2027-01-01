@@ -73,7 +73,7 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
     let workspaces = gtk::StringList::new(&[]);
     let pick = gtk::DropDown::builder().model(&workspaces).build();
     pick.set_widget_name("memory-workspace");
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let row = crate::fit::row(6);
     row.append(&label("Workspace", "muted"));
     pick.set_hexpand(true);
     row.append(&pick);
@@ -84,7 +84,7 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
     let scroll =
         gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
     inner.append(&scroll);
-    let add_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let add_row = crate::fit::row(6);
     let new_note = gtk::Entry::builder().placeholder_text("Add a note of your own…").hexpand(true).build();
     new_note.set_widget_name("memory-new");
     let add = gtk::Button::with_label("Add note");
@@ -128,7 +128,7 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
                 line.set_margin_bottom(4);
                 let edit = gtk::Entry::builder().text(&note.text).hexpand(true).build();
                 edit.set_widget_name("memory-note");
-                let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let buttons = crate::fit::row(6);
                 let who = if note.source == "owner" { "you" } else { "a model" };
                 let meta = label(&format!("Saved by {who}, {}", date(note.time)), "muted");
                 meta.set_hexpand(true);
@@ -186,7 +186,7 @@ pub fn build(store: PathBuf, policy: Rc<dyn Fn() -> Option<PathBuf>>, notice: gt
             let (store, notice, again, old) = (store.clone(), notice.clone(), Rc::clone(&again), RefCell::new(old));
             archive.connect_expanded_notify(move |_| {
                 for note in old.take() {
-                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let row = crate::fit::row(6);
                     let text = label(&note.text, "");
                     text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
                     text.set_selectable(true);

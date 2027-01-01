@@ -1,7 +1,7 @@
 # Maintainer: TheAssFoundation <https://github.com/TheAssFoundation>
 pkgname=asscode
-pkgver=1.0.50
-pkgrel=2
+pkgver=1.0.51
+pkgrel=1
 pkgdesc="Coding-agent workspace for Claude, Codex and Ollama with sandboxed tools and optional desktop commands"
 arch=('x86_64')
 url="https://github.com/TheAssFoundation/asscode"

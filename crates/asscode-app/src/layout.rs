@@ -65,7 +65,7 @@ impl Layout {
 /// Icons AssCode needs even when the desktop's icon theme lacks them (some themes have no `pan-down-symbolic`,
 /// which leaves every dropdown without its arrow, or no `pan-end-symbolic` for closed rows, and do not fall back to hicolor for the app's own icon). GTK uses
 /// these only when the theme has no icon of that name.
-const FALLBACK_ICONS: [(&str, &str); 3] = [
+const FALLBACK_ICONS: [(&str, &str); 4] = [
     (
         "pan-down-symbolic.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M3.5 6h9L8 11z"/></svg>"##,
@@ -74,12 +74,17 @@ const FALLBACK_ICONS: [(&str, &str); 3] = [
         "pan-end-symbolic.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M6 3.5v9L11 8z"/></svg>"##,
     ),
+    // The Usage page: a ring like the plan rings below it.
+    (
+        "asscode-usage-symbolic.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" opacity=".35" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 2a5 5 0 1 1 0 10A5 5 0 0 1 8 3z"/><path fill="#2e3436" d="M8 1v2a5 5 0 1 1-5 5H1a7 7 0 1 0 7-7z"/></svg>"##,
+    ),
     ("org.asscode.Desktop.svg", include_str!("../assets/asscode.svg")),
 ];
 
 /// Some themes, and the gtk.css a desktop writes for its own theme, draw no arrow on rows that open and on drop-down
-/// lists, and no plan bars. Without them nothing shows that a row opens or how much is left, so these few parts are set
-/// above the user's gtk.css.
+/// lists. Without them nothing shows that a row opens, so these few parts are set above the user's gtk.css. So are the
+/// rail's buttons: squares as high as the theme's buttons are (34 px).
 pub fn repair_theme(display: &gdk::Display) {
     let parts = gtk::CssProvider::new();
     parts.load_from_data(
@@ -87,10 +92,7 @@ pub fn repair_theme(display: &gdk::Display) {
          expander:checked { -gtk-icon-source: -gtk-icontheme(\"pan-down-symbolic\"); }
          expander, dropdown arrow { -gtk-icon-size: 16px; min-width: 16px; min-height: 16px; opacity: 1; }
          dropdown arrow { -gtk-icon-source: -gtk-icontheme(\"pan-down-symbolic\"); }
-         levelbar trough { min-height: 6px; padding: 0; border: none; border-radius: 3px; background: alpha(currentColor, .15); }
-         levelbar trough > block { min-height: 6px; min-width: 1px; border: none; border-radius: 3px; background: #2f9e6e; }
-         levelbar trough > block.low { background: #d9603b; }
-         levelbar trough > block.empty { background: transparent; }
+         .rail button.rail-item { min-width: 34px; min-height: 34px; padding: 0; margin: 0; border-width: 0; }
          #chat-hint { padding: 4px 12px; }",
     );
     gtk::style_context_add_provider_for_display(display, &parts, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
@@ -99,8 +101,17 @@ pub fn repair_theme(display: &gdk::Display) {
 /// Labels wrap when the window is narrower than their text, and a long word breaks across lines (owner, 30 December
 /// 2026: the window could not be tiled narrower, one unwrapped label needed 440 px). A label cut with "..." keeps its
 /// cut. Without this, the window's smallest width is the width of the longest label on every page.
+/// A button's own text is cut with "..." instead: wrapped, it broke into a column of syllables. Lists that drop down are
+/// left alone.
 pub fn wrap_labels(root: &gtk::Widget) {
+    if root.is::<gtk::Popover>() {
+        return;
+    }
     if let Some(label) = root.downcast_ref::<gtk::Label>() {
+        if label.ancestor(gtk::Button::static_type()).is_some() {
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_wrap(false);
+        }
         if label.ellipsize() == gtk::pango::EllipsizeMode::None {
             label.set_wrap(true);
             label.set_wrap_mode(gtk::pango::WrapMode::WordChar);

@@ -638,14 +638,14 @@ pub fn build(
     title_line.set_max_width_chars(48);
     title_line.add_css_class("dim-label");
     // The title row: the session title, and the New chat and Open chat buttons on the right.
-    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let title_row = crate::fit::row(6);
     title_line.set_hexpand(true);
     title_row.append(&title_line);
     title_row.append(&actions);
     inner.append(&title_row);
 
     // Setup for a new chat (provider, model, tools); a fixed description once the chat has started.
-    let setup = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let setup = crate::fit::row(7);
     let provider_names = gtk::StringList::new(&["Choose a provider…"]);
     let provider_pick = gtk::DropDown::builder().model(&provider_names).build();
     provider_pick.set_widget_name("chat-provider");
@@ -696,7 +696,7 @@ pub fn build(
     markdown::setup(&view.buffer());
     let follow = gtk::CheckButton::with_label("Follow new output while the agent replies");
     follow.set_widget_name("chat-follow");
-    let transcript = gtk::ScrolledWindow::builder().child(&view).vexpand(true).hexpand(true).build();
+    let transcript = gtk::ScrolledWindow::builder().child(&view).min_content_height(110).vexpand(true).hexpand(true).build();
     markdown::fit_code_boxes(&view, &transcript);
     // Over the conversation: back to its end, and at its start the messages that are not laid out.
     let over = gtk::Overlay::builder().child(&transcript).build();
@@ -748,7 +748,7 @@ pub fn build(
     let composer = composer::Composer::new(&inner, &input_scroll, &input);
     inner.append(&composer.handle);
     let tray = attachments::Tray::new(&state, &notice, &parent, &inner, composer.widget(), &input);
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let actions = crate::fit::row(6);
     // Icon-only buttons: each tooltip says what the button does, and it is the accessible name too.
     let send = icon_button("mail-send-symbolic", "Send (Ctrl+Enter)");
     send.set_widget_name("chat-send");
@@ -1835,9 +1835,9 @@ pub fn build(
         match chat::review::resolve(&shared, reference) {
             Ok((report, chat)) => {
                 if let Some(page) = page.upgrade()
-                    && let Some(stack) = page.parent().and_then(|p| p.downcast::<gtk::Stack>().ok())
+                    && let Some(stack) = page.ancestor(gtk::Stack::static_type()).and_downcast::<gtk::Stack>()
                 {
-                    stack.set_visible_child(&page);
+                    stack.set_visible_child_name("chat");
                 }
                 show(report.id.clone());
                 reviewer::choose(&parent, &shared, &state, &feedback, report, chat);

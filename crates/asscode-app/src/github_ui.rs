@@ -26,7 +26,7 @@ fn named_button(text: &str, name: &str) -> gtk::Button {
 }
 
 fn row(children: &[&gtk::Widget]) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let row = crate::fit::row(8);
     children.iter().for_each(|child| row.append(*child));
     row
 }
@@ -228,7 +228,7 @@ pub fn build(
     notice: gtk::Label,
     folders: Rc<dyn Fn() -> Vec<PathBuf>>,
     compose: Compose,
-) -> gtk::Box {
+) -> (gtk::Box, Option<crate::fit::Split>) {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
     for set in
@@ -240,7 +240,7 @@ pub fn build(
     root.append(&inner);
     if !asscode_providers::Config::load().is_ok_and(|config| !config.local_only) {
         inner.append(&label("GitHub access disabled by provider settings.", "muted"));
-        return root;
+        return (root, None);
     }
     let shown: Rc<RefCell<Shown>> = Rc::default();
     // Answers for a repository or an item that is no longer the chosen one are dropped.
@@ -273,7 +273,7 @@ pub fn build(
     inner.append(&state);
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
     list.set_widget_name("github-items");
-    let left = gtk::ScrolledWindow::builder().width_request(160).vexpand(true).child(&list).build();
+    let left = gtk::ScrolledWindow::builder().min_content_width(120).min_content_height(90).vexpand(true).child(&list).build();
     left.set_hscrollbar_policy(gtk::PolicyType::Never);
     let text = gtk::TextView::builder()
         .editable(false)
@@ -285,10 +285,9 @@ pub fn build(
         .bottom_margin(8)
         .build();
     text.set_widget_name("github-detail");
-    let right = gtk::ScrolledWindow::builder().hexpand(true).vexpand(true).child(&text).build();
-    let panes = row(&[left.upcast_ref(), right.upcast_ref()]);
-    panes.set_vexpand(true);
-    inner.append(&panes);
+    let right = gtk::ScrolledWindow::builder().min_content_height(110).hexpand(true).vexpand(true).child(&text).build();
+    let split = crate::fit::Split::new(&left, &right);
+    inner.append(&split.paned);
 
     let chosen = {
         let (shown, pick) = (Rc::clone(&shown), pick.clone());
@@ -537,7 +536,7 @@ pub fn build(
         });
     }
     clone.connect_clicked(move |_| ask_clone(&window, notice.clone(), Rc::clone(&refresh)));
-    root
+    (root, Some(split))
 }
 
 fn dialog(parent: &gtk::Window, title: &str, name: &str) -> (gtk::Window, gtk::Box) {

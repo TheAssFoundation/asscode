@@ -1,5 +1,13 @@
 # Session
 
+## 2027-01-01 EST: AC-60, AssCode fits its tile (1.0.51-1)
+
+Rule from the owner: tiling is always on and decides the size; no rigid sizes. Use `fit::row` for a row of widgets,
+`fit::page` for a page, `fit::Split` for two panes; never a width or height request for layout. Cause of the cut-off
+bottom: the tallest page and the rail set the window's smallest height. Window tests, all at once in under a minute:
+`dist/tiles/fast.sh NAME TEST... tile:SIZE...`. The owner now has AssCode edited from Claude Code.
+Next: the owner's look on the real desktop. Going back: asscode-1.0.50-2 in dist/.
+
 ## 2027-01-01 EST: AC-59, the icon rail opened no page (1.0.50-2)
 
 Cause: the nav handler read the page name from the button's text; icon buttons have none, so every click was dropped.

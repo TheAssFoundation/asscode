@@ -201,8 +201,9 @@ fn vertical(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
 }
 
+/// A row that breaks onto more lines in a narrow window.
 fn horizontal(spacing: i32) -> gtk::Box {
-    gtk::Box::new(gtk::Orientation::Horizontal, spacing)
+    crate::fit::row(spacing)
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -213,32 +214,25 @@ fn label(text: &str, class: &str) -> gtk::Label {
     label
 }
 
-/// One plan-limit bar: name and window, share left, and the reset time or why there is no figure.
-fn meter_row(meter: &asscode_providers::admission::Meter, wide: bool) -> gtk::Box {
-    let row = vertical(2);
-    let top = horizontal(6);
-    let name = label(&format!("{} · {}", meter.name, meter.window), if wide { "meter-name" } else { "muted" });
-    name.set_hexpand(true);
-    name.set_wrap(false);
-    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let value = label(&meter.remaining.map_or_else(|| "–".to_string(), |left| format!("{left:.0}% left")), "muted");
-    value.set_wrap(false);
-    top.append(&name);
-    top.append(&value);
-    row.append(&top);
-    let bar = gtk::LevelBar::for_interval(0.0, 100.0);
-    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_LOW, 15.0);
-    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_HIGH, 50.0);
-    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_FULL, 100.0);
-    bar.set_value(meter.remaining.unwrap_or(0.0));
-    bar.set_sensitive(meter.remaining.is_some());
-    row.append(&bar);
-    if wide && !meter.note.is_empty() {
-        row.append(&label(&meter.note, "muted"));
-    } else if !meter.note.is_empty() {
-        row.set_tooltip_text(Some(&meter.note));
+/// One plan limit as a round gauge. In the rail (`wide` false) the ring alone: its tooltip says whose it is, the share left
+/// and the reset time. On the Usage page those stand beside it.
+fn meter_row(meter: &asscode_providers::admission::Meter, wide: bool) -> gtk::Widget {
+    let name = format!("{} · {}", meter.name, meter.window);
+    let left = meter.remaining.map_or_else(|| "no figure".to_string(), |left| format!("{left:.0}% left"));
+    let says = [name.as_str(), &left, &meter.note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+    if !wide {
+        let ring = crate::ring::ring(24, meter.remaining, &says);
+        ring.set_tooltip_text(Some(&says));
+        return ring.upcast();
     }
-    row
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.append(&crate::ring::ring(36, meter.remaining, &says));
+    let text = vertical(2);
+    text.set_hexpand(true);
+    text.append(&label(&name, "meter-name"));
+    text.append(&label(&[left.as_str(), &meter.note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("  •  "), "muted"));
+    row.append(&text);
+    row.upcast()
 }
 
 fn fill_meters(target: &gtk::Box, meters: &[asscode_providers::admission::Meter], wide: bool) {
@@ -276,6 +270,7 @@ fn editor(read_only: bool) -> (gtk::ScrolledWindow, gtk::TextView) {
         .vexpand(true)
         .child(&view)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(110)
         .build();
     (scroll, view)
 }
@@ -356,16 +351,18 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     crate::layout::repair_theme(&display);
     crate::layout::request_workspace_blur(&win, &display);
 
-    let shell = horizontal(0);
-    let sidebar = vertical(8);
-    // A permanent narrow icon rail: every nav item is an icon with its name as a tooltip.
-    sidebar.set_width_request(56);
-    sidebar.set_halign(gtk::Align::Start);
+    let shell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    // A permanent narrow icon rail: every nav item is a square icon button with its name as a tooltip. It is as wide as
+    // its buttons, and scrolls in a window shorter than itself.
+    let sidebar = vertical(0);
     sidebar.add_css_class("sidebar");
     sidebar.add_css_class("rail");
     let side = vertical(8);
     margins(&side, 6);
-    sidebar.append(&side);
+    side.set_hexpand(false);
+    let rail_scroll = crate::fit::page(&side);
+    rail_scroll.set_hexpand(false);
+    sidebar.append(&rail_scroll);
     // The logo is a picture only; the side panel is no longer hidden or shown.
     let rail_logo = gtk::Image::from_paintable(Some(
         &gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../assets/asscode-128.png")))
@@ -389,7 +386,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         (PAGE_GITHUB, "GitHub", "applications-internet-symbolic"),
         (PAGE_MEMORY, "Memory", "accessories-dictionary-symbolic"),
         (PAGE_FAILURES, "Failures", "dialog-warning-symbolic"),
-        (PAGE_USAGE, "Usage", "utilities-system-monitor-symbolic"),
+        (PAGE_USAGE, "Usage", "asscode-usage-symbolic"),
         (PAGE_SETTINGS, "Settings", "emblem-system-symbolic"),
     ] {
         let item = gtk::ToggleButton::new();
@@ -397,6 +394,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         item.set_tooltip_text(Some(name));
         item.update_property(&[gtk::accessible::Property::Label(name)]);
         item.add_css_class("rail-item");
+        item.set_halign(gtk::Align::Center);
         item.set_widget_name(&format!("nav-{page}"));
         nav_pages.push(page);
         nav_names.push(name);
@@ -415,6 +413,8 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     service_state.set_visible(false);
     let service = gtk::Button::from_icon_name("media-playback-start-symbolic");
     service.set_tooltip_text(Some("Start supervisor"));
+    service.add_css_class("rail-item");
+    service.set_halign(gtk::Align::Center);
     side.append(&service);
     let provider_summary = label("Finding providers…", "muted");
     provider_summary.set_widget_name("provider-summary");
@@ -424,7 +424,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     side_meters.set_widget_name("side-meters");
     side_meters.set_margin_top(6);
     side.append(&side_meters);
-    // A click on the side panel's plan bars opens the Usage page, which has the details (reset times, notes).
+    // A click on the side panel's plan rings opens the Usage page, which has the details (reset times, notes).
     if let Some(usage_nav) =
         nav.iter().zip(&nav_pages).find(|(_, page)| **page == PAGE_USAGE).map(|(item, _)| item.clone())
     {
@@ -460,7 +460,6 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     content.append(&heading_line);
     let summary = label("", "muted");
     summary.set_widget_name("page-summary");
-    summary.set_widget_name("page-summary");
     content.append(&summary);
     let notice = label("Ready.", "muted");
     notice.set_widget_name("notice");
@@ -473,24 +472,16 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     content.append(&notice);
     content.append(&store_path);
 
-    // The divider between the list and the details can be dragged. Both sides may shrink, so a narrow window (a tile)
-    // never needs more than the list's own 160 px minimum.
-    let work = gtk::Paned::new(gtk::Orientation::Horizontal);
-    work.set_resize_start_child(false);
-    work.set_shrink_start_child(true);
-    work.set_resize_end_child(true);
-    work.set_shrink_end_child(true);
-    stack.add_named(&work, Some("browser"));
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
     list.set_widget_name("records");
     let scroll = gtk::ScrolledWindow::builder()
-        .width_request(160)
+        .min_content_width(120)
+        .min_content_height(90)
         .child(&list)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
     scroll.set_margin_end(5);
-    work.set_start_child(Some(&scroll));
     let details = vertical(7);
     margins(&details, 11);
     let card = vertical(0);
@@ -498,7 +489,9 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     card.set_vexpand(true);
     card.append(&details);
     card.set_margin_start(5);
-    work.set_end_child(Some(&card));
+    // The list beside the details, or above them in a narrow window. The divider can be dragged.
+    let work = crate::fit::Split::new(&scroll, &card);
+    stack.add_named(&crate::fit::page(&work.paned), Some("browser"));
     let detail_title = label("", "detail-title");
     let detail_status = label("", "muted");
     let progress = gtk::ProgressBar::builder().show_text(true).build();
@@ -646,7 +639,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
 
     let composer = vertical(8);
     margins(&composer, 12);
-    stack.add_named(&composer, Some("compose"));
+    stack.add_named(&crate::fit::page(&composer), Some("compose"));
     let title = entry("Job title");
     title.set_widget_name("job-title");
     let make_title = label("New job", "detail-title");
@@ -658,6 +651,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         label("Or start from an existing brief: its text becomes the prompt and the task is linked to it.", "muted");
     linked.set_widget_name("linked-brief");
     linked.set_hexpand(true);
+    open_brief.set_valign(gtk::Align::Center);
     brief_row.append(&open_brief);
     brief_row.append(&linked);
     // A queued brief is worked on; ticking this asks only for a plan (off by default).
@@ -786,14 +780,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     // Settings: everything off until the owner switches it on; read again whenever the page is shown.
     let settings_view = vertical(10);
     margins(&settings_view, 17);
-    // Settings scroll: the page is longer, and wider, than a small window. It scrolls sideways rather than setting
-    // the window's minimum width.
-    let settings_scroll = gtk::ScrolledWindow::builder()
-        .child(&settings_view)
-        .min_content_width(0)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vexpand(true)
-        .build();
+    let settings_scroll = crate::fit::page(&settings_view);
     stack.add_named(&settings_scroll, Some("settings"));
     settings_view.append(&label("Settings", "detail-title"));
     {
@@ -1062,7 +1049,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     );
     scratch_note.set_wrap(true);
     settings_view.append(&scratch_note);
-    let scratch_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let scratch_row = horizontal(6);
     let scratch_entry = entry("/path/to/a/folder on a drive");
     scratch_entry.set_widget_name("setting-scratch");
     let save_scratch = gtk::Button::with_label("Save folder");
@@ -1677,7 +1664,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             }
         });
     }
-    stack.add_named(&chat_page.root, Some("chat"));
+    stack.add_named(&crate::fit::page(&chat_page.root), Some("chat"));
     crate::questions_ui::watch(store.clone(), win.clone());
     crate::folders_ui::watch_opens(store.clone());
     crate::announce::watch(store.clone());
@@ -1692,8 +1679,8 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         },
         notice.clone(),
     );
-    stack.add_named(&memory_page, Some("memory"));
-    stack.add_named(&crate::failures_ui::build(store.clone(), notice.clone()), Some("failures"));
+    stack.add_named(&crate::fit::page(&memory_page), Some("memory"));
+    stack.add_named(&crate::fit::page(&crate::failures_ui::build(store.clone(), notice.clone())), Some("failures"));
     let open_chat = Rc::clone(&chat_page.open);
     {
         let store = store.clone();
@@ -1828,7 +1815,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             let _ = send.send(Request::Act(Action::Folders(policy.map(|path| path.to_string_lossy().into_owned()))));
         })
     });
-    stack.add_named(&folders_page, Some("folders"));
+    stack.add_named(&crate::fit::page(&folders_page), Some("folders"));
     // Straight to the worker too: while another action is loading, `dispatch` drops clicks, and a switch must never be
     // ignored. `shown_auto` is what the worker last said, so an older view does not flip the switch back.
     let shown_auto: Rc<Cell<Option<bool>>> = Rc::default();
@@ -2069,7 +2056,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         });
     }
     // The GitHub page. A job from an issue goes through New job like any other, with its text filled in.
-    let github_page = crate::github_ui::build(
+    let (github_page, github_split) = crate::github_ui::build(
         win.clone().upcast(),
         notice.clone(),
         Rc::new(|| {
@@ -2087,7 +2074,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             })
         },
     );
-    stack.add_named(&github_page, Some("github"));
+    stack.add_named(&crate::fit::page(&github_page), Some("github"));
     let parent = win.clone();
     let from_file = load_brief.clone();
     let open_notice = notice.clone();
@@ -2215,6 +2202,27 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         repository.set_text("");
     });
     win.set_child(Some(&shell));
+    // What changes with the size of the tile. The limits grow with the text size.
+    {
+        let (content, side, summary, store_path) = (content.clone(), side.clone(), summary.clone(), store_path.clone());
+        let splits: Vec<_> = github_split.into_iter().chain([work.clone()]).collect();
+        let (layout, rail_rings) = (Rc::clone(&layout), side_meters.clone());
+        crate::fit::follow(&win, move |width, height| {
+            let text = i32::from(layout.borrow().text_size.unwrap_or(crate::text_size::DEFAULT));
+            let narrow = width < 700 * text / 100;
+            let short = height < 640 * text / 100;
+            splits.iter().for_each(|split| split.narrow(narrow));
+            margins(&content, if narrow || short { 6 } else { 16 });
+            // A short window: the rail closes up before it has to scroll.
+            side.set_spacing(if short { 2 } else { 8 });
+            side.set_margin_top(if short { 2 } else { 6 });
+            side.set_margin_bottom(if short { 2 } else { 6 });
+            rail_rings.set_spacing(if short { 2 } else { 6 });
+            rail_rings.set_margin_top(if short { 2 } else { 6 });
+            store_path.set_visible(!short);
+            summary.set_visible(!short);
+        });
+    }
     crate::layout::wrap_labels(shell.upcast_ref());
 
     let widgets = Widgets {
@@ -2490,7 +2498,7 @@ impl Widgets {
 
     fn visible(&self, page: i32, view: &View) {
         let queue = is_task_page(page);
-        self.scroll.set_visible(page != 3 && page != PAGE_GITHUB);
+        self.scroll.set_visible(page != 3 && page != PAGE_USAGE && page != PAGE_GITHUB);
         self.local.set_visible(queue || page == 1);
         self.task_json.set_visible(page == PAGE_QUEUE);
         self.queue_brief.set_visible(page == 1 && view.selection.starts_with("file:"));

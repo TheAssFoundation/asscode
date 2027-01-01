@@ -132,7 +132,7 @@ fn row(
     window: &gtk::Window,
     report: &Rc<impl Fn(anyhow::Result<()>, &str) + 'static>,
 ) -> gtk::Label {
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let line = crate::fit::row(10);
     let switch = gtk::CheckButton::with_label(&source.name);
     switch.set_widget_name(&format!("context-{}", source.id));
     switch.set_active(source.enabled);

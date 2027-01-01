@@ -28,6 +28,8 @@ asscode/
 │   │   ├── src/chat_ui/reviewer.rs # Native Evidence review chooser
 │   │   ├── src/layout.rs       # Sidebar visibility, quit shortcut, text size, message box height, missing icon fallbacks and theme repairs
 │   │   ├── src/text_size.rs    # Window-wide text size (scales this process's GTK font setting)
+│   │   ├── src/fit.rs          # wrapping rows, scrolling pages, panes that turn: the window takes any size
+│   │   ├── src/ring.rs         # round plan gauges
 │   │   └── src/ui_test.rs      # GTK interaction and window checks
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
@@ -131,6 +133,8 @@ asscode/
 - dist/v1050/: build.sh, install.sh, logs of 1.0.50-1 (AC-57, the recurring failures); local, not in git
 - packaging/release-notes/v1.0.50-1.md: release notes of 1.0.50-1
 - dist/nav-fix/: test.sh, build.sh, logs of 1.0.50-2 (AC-59, the icon rail); local, not in git
+- dist/tiles/: fast.sh (window tests in parallel), sheet.sh, pictures of every page at every tile size (AC-60); local
+- packaging/release-notes/v1.0.51-1.md: release notes of 1.0.51-1
 - packaging/release-notes/v1.0.50-2.md: release notes of 1.0.50-2
 - dist/v1049-6/: build.sh, install.sh, logs of 1.0.49-6 (AC-55, AC-56); local, not in git
 - packaging/release-notes/v1.0.49-6.md: release notes of 1.0.49-6

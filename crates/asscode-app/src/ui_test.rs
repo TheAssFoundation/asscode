@@ -2695,6 +2695,7 @@ fn every_rail_item_opens_its_page() {
         let at = item.compute_point(&root, &middle).unwrap();
         let hit = root.pick(at.x().into(), at.y().into(), gtk::PickFlags::DEFAULT).unwrap();
         assert!(hit == *item.upcast_ref::<gtk::Widget>() || hit.is_ancestor(&item), "{name}: {hit:?} lies over it");
+        assert_eq!((item.width(), item.height()), (34, 34), "{name}: the rail's buttons are squares");
         item.emit_clicked();
         assert_eq!(stack.visible_child_name().as_deref(), Some(child), "{name} opens its page");
         assert_eq!(widget::<gtk::Label>(&root, "page-heading").text().as_str(), name);
@@ -2704,6 +2705,194 @@ fn every_rail_item_opens_its_page() {
         assert_eq!(stack.visible_child_name().as_deref(), Some(child), "{name} stays open");
     }
     win.close();
+}
+
+/// Everything drawn on the page lies inside `frame` (in window coordinates). What sits in a scrolled area may be longer
+/// than the area (it scrolls), never wider than one that does not scroll sideways.
+fn outside(root: &gtk::Widget, widget: &gtk::Widget, frame: (f32, f32, f32, f32), found: &mut Vec<String>) {
+    if !widget.is_mapped() || widget.width() == 0 || widget.height() == 0 {
+        return;
+    }
+    let Some(b) = widget.compute_bounds(root) else { return };
+    let (left, top, right, bottom) = frame;
+    if b.x() < left - 1. || b.y() < top - 1. || b.x() + b.width() > right + 1. || b.y() + b.height() > bottom + 1. {
+        let name = widget.widget_name();
+        found.push(format!(
+            "{} {name} at {:.0},{:.0} size {:.0}x{:.0}",
+            widget.type_().name(),
+            b.x(),
+            b.y(),
+            b.width(),
+            b.height()
+        ));
+        return;
+    }
+    let mut frame = frame;
+    if let Some(scroll) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+        let (across, down) = scroll.policy();
+        if across == gtk::PolicyType::Never {
+            frame = (b.x(), f32::MIN, b.x() + b.width(), f32::MAX);
+        } else {
+            return;
+        }
+        if down == gtk::PolicyType::Never {
+            frame = (frame.0, b.y(), frame.2, b.y() + b.height());
+        }
+    } else if widget.is::<gtk::TextView>() || widget.is::<gtk::Text>() || widget.is::<gtk::Scrollbar>() {
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        outside(root, &next, frame, found);
+        child = next.next_sibling();
+    }
+}
+
+/// The owner's desktop tiles every window and never asks what size a program would like (1 January 2027: "make asscode
+/// conform"). At each tile size every page must lie inside the window. ASSCODE_RESIZE is wlr-randr: the invisible
+/// display keeps the window as large as itself, so its size is the tile's.
+#[test]
+#[ignore = "isolated GTK display that ASSCODE_RESIZE can resize"]
+fn every_page_fits_every_tile() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("every_page_fits_every_tile") {
+        return;
+    }
+    let randr = std::env::var_os("ASSCODE_RESIZE").expect("ASSCODE_RESIZE");
+    // The owner's theme and font, when given.
+    if let Some(from) = std::env::var_os("ASSCODE_THEME_FROM").map(PathBuf::from) {
+        let to = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("gtk-4.0");
+        fs::create_dir_all(&to).unwrap();
+        fs::copy(from.join("gtk.css"), to.join("gtk.css")).unwrap();
+        let settings = fs::read_to_string(from.join("settings.ini")).unwrap();
+        let icons = std::env::var("ASSCODE_ICON_THEME").ok();
+        let mut settings: Vec<String> = settings
+            .lines()
+            .filter(|line| !line.starts_with("gtk-xft-dpi"))
+            .filter(|line| icons.is_none() || !line.starts_with("gtk-icon-theme-name"))
+            .map(str::to_owned)
+            .collect();
+        settings.extend(icons.map(|name| format!("gtk-icon-theme-name={name}")));
+        fs::write(to.join("settings.ini"), settings.join("\n")).unwrap();
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    Layout { text_size: Some(120), ..Default::default() }.save(&store).unwrap();
+    // A chat with long lines, a code block and tool calls.
+    let made = chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
+    let turn = chat::send(&store, &made.id, "Make the window fit the tile it is given, whatever its size is").unwrap();
+    let dir = store.join("chats").join(&made.id).join("turns").join(turn.to_string());
+    let answer = format!(
+        "{}\n\n```sh\ncargo test --locked --workspace -- --ignored --exact ui::tests::every_page_fits_every_tile --nocapture\n```\nDone.",
+        "The layout follows the window, so long paragraphs wrap and nothing is cut off at the side. ".repeat(12)
+    );
+    fs::write(dir.join("stream.txt"), format!("[tool: bash {{\"command\":\"{}\"}}]\n{answer}", "x/".repeat(90))).unwrap();
+    let messages = store.join("chats").join(&made.id).join("messages.jsonl");
+    let mut log = fs::read_to_string(&messages).unwrap();
+    let message = chat::Message { role: "model".into(), text: answer, time: 1797070002, turn: Some(turn) };
+    log.push_str(&serde_json::to_string(&message).unwrap());
+    log.push('\n');
+    fs::write(&messages, log).unwrap();
+    chat::save_tabs(&store, &[made.id.clone()]).unwrap();
+    chat::save_focus(&store, Some(&made.id)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    open(&app, store, None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let meters: Vec<asscode_providers::admission::Meter> = [
+        ("Claude", "5 hours", Some(82.)),
+        ("Claude", "weekly", Some(46.)),
+        ("Claude", "Fable weekly", Some(9.)),
+        ("OpenAI", "weekly", Some(100.)),
+        ("OpenAI", "5 hours", None),
+    ]
+    .into_iter()
+    .map(|(name, window, remaining)| asscode_providers::admission::Meter {
+        name: name.into(),
+        window: window.into(),
+        remaining,
+        note: "resets in 2 h 10 min".into(),
+        ..Default::default()
+    })
+    .collect();
+    let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    let mut wrong = Vec::new();
+    // On a 2560x1440 desktop: half, quarter, tall quarter, eighth, a narrow strip, and back up to a whole screen.
+    for (tile, width, height) in [
+        ("half", 1272, 1384),
+        ("quarter", 1272, 688),
+        ("tall-quarter", 632, 1384),
+        ("eighth", 632, 688),
+        ("sixteenth", 632, 340),
+        ("strip", 400, 1384),
+        ("whole", 2544, 1384),
+    ] {
+        // ASSCODE_TILES=quarter,strip looks at those only, so several displays can share the work.
+        if std::env::var("ASSCODE_TILES").is_ok_and(|only| !only.split(',').any(|one| one == tile)) {
+            continue;
+        }
+        let done = std::process::Command::new(&randr)
+            .args(["--output", "HEADLESS-1", "--custom-mode", &format!("{width}x{height}")])
+            .status()
+            .unwrap();
+        assert!(done.success());
+        settle(700);
+        let (got_width, got_height) = win.surface().map(|s| (s.width(), s.height())).unwrap();
+        println!("TILE {tile} {width}x{height}: surface {got_width}x{got_height}");
+        for (page, name) in [
+            (PAGE_CHAT, "chat"),
+            (PAGE_QUEUE, "queue"),
+            (1, "handoffs"),
+            (3, "folders"),
+            (PAGE_GITHUB, "github"),
+            (PAGE_MEMORY, "memory"),
+            (PAGE_FAILURES, "failures"),
+            (PAGE_USAGE, "usage"),
+            (PAGE_SETTINGS, "settings"),
+            (-1, "compose"),
+            (-2, "new-chat"),
+        ] {
+            match page {
+                -1 => widget::<gtk::Button>(&root, "new-job").emit_clicked(),
+                -2 => {
+                    widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_CHAT}")).emit_clicked();
+                    widget::<gtk::Button>(&root, "new-chat").emit_clicked();
+                }
+                page => widget::<gtk::ToggleButton>(&root, &format!("nav-{page}")).emit_clicked(),
+            }
+            if page == PAGE_CHAT {
+                // The first tab: the chat with text in it.
+                let tab = widget::<gtk::Box>(&root, "chat-tabs").first_child().unwrap().first_child().unwrap();
+                tab.downcast::<gtk::ToggleButton>().unwrap().emit_clicked();
+            }
+            settle(250);
+            fill_meters(&widget(&root, "side-meters"), &meters, false);
+            fill_meters(&widget(&root, "usage-meters"), &meters, true);
+            settle(150);
+            let (least_width, _, _, _) = win.measure(gtk::Orientation::Horizontal, -1);
+            let (least_height, _, _, _) = win.measure(gtk::Orientation::Vertical, width);
+            let mut found = Vec::new();
+            outside(&root, &win.child().unwrap(), (0., 0., width as f32, height as f32), &mut found);
+            println!("TILE {tile} {name}: needs {least_width}x{least_height}, outside: {found:?}");
+            if least_width > width || least_height > height || !found.is_empty() {
+                wrong.push(format!("{tile} {name}: needs {least_width}x{least_height} of {width}x{height}; {found:?}"));
+            }
+            if let Some(dir) = &proof {
+                wait_for(|| capture_view(&win, &root, &dir.join(format!("{tile}-{name}.png"))).is_ok());
+            }
+        }
+    }
+    win.close();
+    assert!(wrong.is_empty(), "{} pages do not fit:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]
