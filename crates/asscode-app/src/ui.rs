@@ -377,6 +377,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     side.append(&rail_logo);
     let mut nav = Vec::new();
     let mut nav_pages = Vec::new();
+    let mut nav_names = Vec::new();
     for (page, name, icon) in [
         (PAGE_CHAT, "Chat", "chat-message-new-symbolic"),
         (PAGE_QUEUE, "Work queue", "view-list-symbolic"),
@@ -398,6 +399,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         item.add_css_class("rail-item");
         item.set_widget_name(&format!("nav-{page}"));
         nav_pages.push(page);
+        nav_names.push(name);
         if let Some(first) = nav.first() {
             item.set_group(Some(first));
         }
@@ -439,6 +441,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     shell.append(&content);
     let heading_line = horizontal(8);
     let heading = label("Work queue", "heading");
+    heading.set_widget_name("page-heading");
     heading.set_hexpand(true);
     heading_line.append(&heading);
     heading_line.append(&working);
@@ -1742,7 +1745,8 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     }
     let refresh_chat_providers = Rc::clone(&chat_page.refresh_providers);
 
-    for (item, &page) in nav.iter().zip(&nav_pages) {
+    // The name comes from the list above: the items are pictures and have no text of their own.
+    for ((item, &page), &name) in nav.iter().zip(&nav_pages).zip(&nav_names) {
         let show_settings = show_settings.clone();
         let page = page as usize;
         let controls = Rc::clone(&controls);
@@ -1751,11 +1755,9 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         let heading = heading.clone();
         let reason = reason.clone();
         item.connect_toggled(move |item| {
-            if item.is_active()
-                && let Some(name) = item.label()
-            {
+            if item.is_active() {
                 controls.borrow_mut().page = page as i32;
-                heading.set_text(&name);
+                heading.set_text(name);
                 reason.set_text("");
                 stack.set_visible_child_name(match page as i32 {
                     PAGE_SETTINGS => "settings",

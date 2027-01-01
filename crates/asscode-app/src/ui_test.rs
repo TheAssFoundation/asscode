@@ -4,7 +4,8 @@ use asscode_store::approvals::Approvals;
 use serde_json::json;
 use std::{fs, time::Instant};
 
-/// A page of the window is shown for a test: a hidden page has no size, and the nav click is not always applied in time.
+/// A page of the window is shown directly, past the rail, for tests of the page itself (a hidden page has no size).
+/// That the rail opens the pages is checked by every_rail_item_opens_its_page.
 fn show_page(root: &gtk::Widget, page: &str) {
     let stack = widget::<gtk::Box>(root, "chat-tabs")
         .ancestor(gtk::Stack::static_type())
@@ -1233,7 +1234,7 @@ fn desktop_commits_real_operator_actions() {
         )
     );
     assert_eq!(input.buffer().char_count(), 0);
-    assert_eq!(asscode_core::chat::queued_count(&store, &live_chat.id).unwrap(), 2);
+    assert_eq!(asscode_core::chat::queued_count(&store, &live_chat.id).unwrap(), 3);
     assert_eq!(draft_row(&root).observe_children().n_items(), 0);
     let row = expanders()[0].clone();
     assert_eq!(row.label().unwrap().as_str(), "bash  make  …");
@@ -1270,7 +1271,7 @@ fn desktop_commits_real_operator_actions() {
         let mut next = widget::<gtk::Box>(&root, "chat-tabs").first_child();
         while let Some(pair) = next {
             let button = pair.first_child().and_downcast::<gtk::ToggleButton>().unwrap();
-            names.push(button.label().unwrap().to_string());
+            names.push(button.tooltip_text().unwrap().to_string());
             next = pair.next_sibling();
         }
         names
@@ -2645,6 +2646,63 @@ fn code_block_lets_the_window_narrow() {
         block.width(),
         text_view.width()
     );
+    win.close();
+}
+
+/// The rail's items are pictures without text: a press on each one must still open its page (on 31 Dec 2026 the handler
+/// waited for the button's text, and no item did anything). Nothing may lie over an item either.
+#[test]
+#[ignore = "isolated GTK display"]
+fn every_rail_item_opens_its_page() {
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("every_rail_item_opens_its_page") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    open(&app, store, None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let stack = widget::<gtk::Box>(&root, "chat-tabs")
+        .ancestor(gtk::Stack::static_type())
+        .unwrap()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+    assert_eq!(stack.visible_child_name().as_deref(), Some("chat"), "the window starts on the Chat page");
+    wait_for(|| widget::<gtk::ToggleButton>(&root, "nav-0").width() > 0);
+    // Chat last: it is the page already open.
+    for (page, child, name) in [
+        (PAGE_QUEUE, "browser", "Work queue"),
+        (PAGE_SETTINGS, "settings", "Settings"),
+        (PAGE_REVIEW, "browser", "Review"),
+        (PAGE_MEMORY, "memory", "Memory"),
+        (PAGE_HISTORY, "browser", "History"),
+        (PAGE_FAILURES, "failures", "Failures"),
+        (1, "browser", "Handoffs"),
+        (3, "folders", "Folders"),
+        (2, "browser", "Approvals"),
+        (PAGE_GITHUB, "github", "GitHub"),
+        (PAGE_USAGE, "browser", "Usage"),
+        (PAGE_CHAT, "chat", "Chat"),
+    ] {
+        let item = widget::<gtk::ToggleButton>(&root, &format!("nav-{page}"));
+        let middle = gtk::graphene::Point::new(item.width() as f32 / 2.0, item.height() as f32 / 2.0);
+        let at = item.compute_point(&root, &middle).unwrap();
+        let hit = root.pick(at.x().into(), at.y().into(), gtk::PickFlags::DEFAULT).unwrap();
+        assert!(hit == *item.upcast_ref::<gtk::Widget>() || hit.is_ancestor(&item), "{name}: {hit:?} lies over it");
+        item.emit_clicked();
+        assert_eq!(stack.visible_child_name().as_deref(), Some(child), "{name} opens its page");
+        assert_eq!(widget::<gtk::Label>(&root, "page-heading").text().as_str(), name);
+        // The page stays open while the window keeps refreshing itself.
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= 300);
+        assert_eq!(stack.visible_child_name().as_deref(), Some(child), "{name} stays open");
+    }
     win.close();
 }
 

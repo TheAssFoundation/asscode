@@ -1,5 +1,13 @@
 # Session
 
+## 2027-01-01 EST: AC-59, the icon rail opened no page (1.0.50-2)
+
+Cause: the nav handler read the page name from the button's text; icon buttons have none, so every click was dropped.
+Fixed in ui.rs; the Send tooltip's stale lines removed in chat_ui.rs. Window tests: `dist/nav-fix/test.sh` (red.log
+before, green.log and big.log after). Lesson: do not call a failing window test "the same as before" without reading the
+line it stops at, and do not switch pages behind the rail in a test without one test that presses the rail.
+Package: `dist/nav-fix/build.sh`. Next: the owner tries the installed program. Going back: asscode-1.0.50-1 in dist/.
+
 ## 2026-12-31 17:38 EST: AC-58, fixed failures leave the list
 
 The owner's standing rule: clear a recurring failure from the failures list when its fix is installed; a real one comes

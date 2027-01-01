@@ -1646,12 +1646,6 @@ pub fn build(
             } else {
                 "Send (Ctrl+Enter)"
             }));
-            send.set_tooltip_text(Some(if busy { "Waits until this answer finishes; it never interrupts the model" } else { "Send" }));
-            send.set_tooltip_text(Some(if busy {
-                "Send live or queue an automatic follow-up (Ctrl+Enter)"
-            } else {
-                "Send (Ctrl+Enter)"
-            }));
             stop.set_visible(busy);
             undo.set_visible(undoable > 0 && !busy);
             evidence.set_visible(chat.is_some());
