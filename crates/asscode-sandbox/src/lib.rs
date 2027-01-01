@@ -256,7 +256,8 @@ fn still_busy(output: &Output) -> bool {
         && line.ends_with(": Device or resource busy")
 }
 
-fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Result<Output> {
+/// Refuse a request that cannot be run as asked, before anything is started or waited for.
+fn check_request(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Result<()> {
     ensure!(!overlay.layers.is_empty() && overlay.layers.len() <= 64, "between 1 and 64 folders");
     ensure!(overlay.root.is_absolute(), "the folders' place must be an absolute folder");
     // The owner's folders may be anywhere (their common parent is / as soon as one is outside the home folder). The
@@ -292,28 +293,11 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         "sandbox timeout out of range"
     );
     ensure!(overlay.hidden_dirs.len() + overlay.hidden_files.len() <= 4096, "too many hidden paths");
-    let filter = if overlay.loopback {
-        // Its own network namespace: sockets and listening reach nothing but the sandbox itself.
-        build_filter(false, false)?
-    } else if overlay.network {
-        filter_allowing_network()?
-    } else {
-        filter()?
-    };
-    // The runner owns the slot until it reaps the job, including on timeout and cancellation.
-    // A taken slot is waited for, first come first served: ten minutes, or as long as the command itself may run
-    // (a background job with hours to go stands in line for hours). The time limit starts when it runs.
-    let (mut command, _ram_slot, waited) = match overlay.ram_scope {
-        Some(scope) => {
-            let (command, slot, waited) = scope.command(timeout.max(Duration::from_secs(600)))?;
-            (command, Some(slot), waited)
-        }
-        None => {
-            let mut command = Command::new("/usr/bin/bwrap");
-            command.env_clear();
-            (command, None, Duration::ZERO)
-        }
-    };
+    Ok(())
+}
+
+/// The sandbox's own system: isolation, system folders, /tmp, and the RAM, scratch and network parts asked for.
+fn add_system(command: &mut Command, overlay: &Overlay<'_>) -> Result<()> {
     command.args([
         "--unshare-all",
         "--unshare-user",
@@ -400,42 +384,11 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
             "/etc/gai.conf",
         ]);
     }
-    // A sandbox user in /etc/passwd and /etc/group (programs such as Blender look the current user up and crash when
-    // it is missing); invented entries, nothing from the real files.
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let passwd = memory_file(&format!(
-        "root:x:0:0:root:/root:/usr/bin/bash\nuser:x:{uid}:{gid}:AssCode sandbox:/tmp:/usr/bin/bash\n"
-    ))?;
-    let group = memory_file(&format!("root:x:0:\nuser:x:{gid}:\n"))?;
-    command.arg("--ro-bind-data").arg(passwd.as_raw_fd().to_string()).arg("/etc/passwd");
-    command.arg("--ro-bind-data").arg(group.as_raw_fd().to_string()).arg("/etc/group");
-    // Always: the CPU layout (Blender and other hwloc/OpenMP programs crash without it) and a private runtime folder.
-    command.args([
-        "--ro-bind-try",
-        "/sys/devices/system/cpu",
-        "/sys/devices/system/cpu",
-        "--dir",
-        "/tmp/runtime",
-        "--chmod",
-        "0700",
-        "/tmp/runtime",
-    ]);
-    if overlay.gpu {
-        command.args([
-            "--dev-bind-try",
-            "/dev/dri",
-            "/dev/dri",
-            "--dev-bind-try",
-            "/dev/kfd",
-            "/dev/kfd",
-            "--ro-bind-try",
-            "/sys",
-            "/sys",
-            "--ro-bind-try",
-            "/opt/rocm",
-            "/opt/rocm",
-        ]);
-    }
+    Ok(())
+}
+
+/// The owner's folders as the sandbox sees them, what is hidden in them, and the log folder.
+fn add_folders(command: &mut Command, overlay: &Overlay<'_>) -> Result<()> {
     for path in overlay.read_only {
         ensure!(path.is_absolute(), "read-only paths must be absolute");
         command.arg("--ro-bind-try").arg(path).arg(path);
@@ -500,6 +453,71 @@ fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Res
         ensure!(log.is_absolute() && log.is_dir(), "the log folder must exist");
         command.arg("--bind").arg(log).arg("/asscode-log");
     }
+    Ok(())
+}
+
+fn run_shell_once(overlay: &Overlay<'_>, script: &str, timeout: Duration) -> Result<Output> {
+    check_request(overlay, script, timeout)?;
+    let filter = if overlay.loopback {
+        // Its own network namespace: sockets and listening reach nothing but the sandbox itself.
+        build_filter(false, false)?
+    } else if overlay.network {
+        filter_allowing_network()?
+    } else {
+        filter()?
+    };
+    // The runner owns the slot until it reaps the job, including on timeout and cancellation.
+    // A taken slot is waited for, first come first served: ten minutes, or as long as the command itself may run
+    // (a background job with hours to go stands in line for hours). The time limit starts when it runs.
+    let (mut command, _ram_slot, waited) = match overlay.ram_scope {
+        Some(scope) => {
+            let (command, slot, waited) = scope.command(timeout.max(Duration::from_secs(600)))?;
+            (command, Some(slot), waited)
+        }
+        None => {
+            let mut command = Command::new("/usr/bin/bwrap");
+            command.env_clear();
+            (command, None, Duration::ZERO)
+        }
+    };
+    add_system(&mut command, overlay)?;
+    // A sandbox user in /etc/passwd and /etc/group (programs such as Blender look the current user up and crash when
+    // it is missing); invented entries, nothing from the real files.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let passwd = memory_file(&format!(
+        "root:x:0:0:root:/root:/usr/bin/bash\nuser:x:{uid}:{gid}:AssCode sandbox:/tmp:/usr/bin/bash\n"
+    ))?;
+    let group = memory_file(&format!("root:x:0:\nuser:x:{gid}:\n"))?;
+    command.arg("--ro-bind-data").arg(passwd.as_raw_fd().to_string()).arg("/etc/passwd");
+    command.arg("--ro-bind-data").arg(group.as_raw_fd().to_string()).arg("/etc/group");
+    // Always: the CPU layout (Blender and other hwloc/OpenMP programs crash without it) and a private runtime folder.
+    command.args([
+        "--ro-bind-try",
+        "/sys/devices/system/cpu",
+        "/sys/devices/system/cpu",
+        "--dir",
+        "/tmp/runtime",
+        "--chmod",
+        "0700",
+        "/tmp/runtime",
+    ]);
+    if overlay.gpu {
+        command.args([
+            "--dev-bind-try",
+            "/dev/dri",
+            "/dev/dri",
+            "--dev-bind-try",
+            "/dev/kfd",
+            "/dev/kfd",
+            "--ro-bind-try",
+            "/sys",
+            "/sys",
+            "--ro-bind-try",
+            "/opt/rocm",
+            "/opt/rocm",
+        ]);
+    }
+    add_folders(&mut command, overlay)?;
     command.arg("--symlink").arg(overlay.root).arg("/workspace");
     command.arg("--chdir").arg(overlay.root);
     command
