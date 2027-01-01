@@ -263,7 +263,9 @@ checkpoint for each path. Deleted or undone files are excluded from the gallery.
 Desktop commands bypass checkpoints. A local link in an answer cannot import files.
 Open **Report details** for the conversation or job answer, tool outcomes,
 limitations and diffs. Scripts are blocked. **Open videos** is available for
-formats the browser cannot play. The CLI is `asscode evidence STORE JOB|CHAT`.
+formats the browser cannot play. The CLI is `asscode evidence STORE JOB|CHAT`. When a chat
+saves a newer page, its older ones go to the desktop's trash, unless a waiting review was made from one.
+`asscode evidence-tidy STORE` lists the old pages of every chat; with `--trash` it moves them there.
 **Continue in chat** on a finished job opens a chat that knows the job's
 request and answer. The CLIs never load their own global files
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`); AssCode reads them only when you
@@ -328,17 +330,6 @@ On the **Handoffs** page, choose a folder for your **High**, **Normal** and **Lo
 - A failed, paused or blocked job holds the queue for **Retry step** or **Cancel task** in Review. **Request revision** queues the final step again with your note. Jobs left in **Needs revision** by older builds can use **Retry step**.
 
 The queue runs one handoff at a time, including ones you queue yourself. Unrelated jobs can still use other slots.
-
-### GitHub
-
-**Settings → GitHub sign-in → Log in to GitHub** shows a one-time code and opens GitHub in your browser. It uses GitHub's own tool, `gh` (`sudo pacman -S github-cli`), which keeps the sign-in and shares it with your terminal. AssCode never sees the token, and models can neither see nor use it.
-
-The **GitHub** page works on repositories in your Folders:
-
-- Read open issues and pull requests. **New job from this** fills in New job with the conversation, marked as text from strangers.
-- **Clone a repository…** puts one of yours, or any you can read, in a folder you choose.
-- **Prepare push** shows the commits, files and changes of the current branch, with a warning for files that look like secrets. Nothing is sent until you press **Push**, and then exactly what was shown goes, or nothing if anything changed since. It never forces, never overwrites someone else's commits, pushes no tags and runs no hooks. Commit your changes first; AssCode does not commit for you.
-- **Open pull request…** appears for a branch that is on GitHub.
 
 ### Working with an agent
 

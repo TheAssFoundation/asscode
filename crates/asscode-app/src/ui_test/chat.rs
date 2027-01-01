@@ -48,7 +48,11 @@ pub(super) fn first_chats(story: &Story) -> (asscode_core::chat::Chat, gtk::Text
             names.iter().any(|name| name.starts_with("Fable")) && names.iter().any(|name| name.starts_with("Opus")),
             "{names:?}"
         );
+        // Claude brings the crab.
+        let crab = widget::<gtk::DrawingArea>(root, "chat-crab");
+        wait_for(|| crab.is_mapped());
         chat_provider.set_selected(0);
+        wait_for(|| !crab.is_visible());
     }
     // Codex is offered before it is set up. Sending to it asks for the sign-in, sends nothing, keeps the text and leads
     // to Settings.

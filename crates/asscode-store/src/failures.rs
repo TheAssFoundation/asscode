@@ -225,11 +225,17 @@ pub fn error_line(text: &str) -> Option<String> {
     Some(one_line(line, ERROR_CHARS))
 }
 
-/// The program a command runs, without the usual preparations.
+/// The program a command runs, without the usual preparations. A script is the program, not the shell that reads it.
 fn program(command: &str) -> Option<&str> {
     command.split([';', '\n', '|', '&']).map(str::trim).find_map(|part| {
-        let word = part.split_whitespace().find(|word| !word.contains('='))?;
-        let name = word.rsplit('/').next()?;
+        let mut words = part.split_whitespace().skip_while(|word| word.contains('='));
+        let mut name = words.next()?.rsplit('/').next()?;
+        if ["bash", "sh", "python", "python3", "node", "perl"].contains(&name)
+            && let Some(script) = words.find(|word| !word.starts_with('-') || ["-c", "-m", "-e"].contains(word))
+            && !script.starts_with('-')
+        {
+            name = script.rsplit('/').next()?;
+        }
         (!["cd", "set", "export", "echo", "sudo", "time", "timeout", "env", "sleep", "mkdir"].contains(&name))
             .then_some(name)
     })
@@ -304,7 +310,9 @@ pub fn worked(store: &Path, id: &str, command: &str) -> Result<()> {
     let Some(name) = program(command).map(str::to_owned) else { return Ok(()) };
     change(store, |all| {
         if let Some(entry) = all.iter_mut().find(|each| each.id == id)
-            && entry.error.contains(&format!("{name}:"))
+            && [name.as_str(), name.split('.').next().unwrap_or(&name)]
+                .iter()
+                .any(|name| entry.error.contains(&format!("{name}:")))
         {
             entry.worked = short;
         }
@@ -491,6 +499,28 @@ mod tests {
         worked(store, &tail, "cat x").unwrap();
         worked(store, &tail, "tail -n 5 a").unwrap();
         assert_eq!(load(store).iter().find(|each| each.id == tail).unwrap().worked, "tail -n 5 a");
+    }
+
+    /// Until 1.0.56 a script's failure was looked for under "bash:", so what worked was never learned.
+    #[test]
+    fn a_script_counts_as_its_own_program() {
+        for (command, name) in [
+            ("bash frob.sh --mode=fast", "frob.sh"),
+            ("cd /x && python3 -I tools/check.py a", "check.py"),
+            ("bash -c 'ls | wc'", "bash"),
+            ("python3 -m http.server", "python3"),
+            ("bash", "bash"),
+        ] {
+            assert_eq!(program(command), Some(name), "{command}");
+        }
+        assert!(!same_program("bash frob.sh", "bash other.sh"));
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ws) = (dir.path(), Path::new("/projects/game"));
+        for error in ["frob: error: this mode cannot be used", "frob.sh: line 3: no such mode"] {
+            let id = record(store, "bash", error, "bash frob.sh --mode=fast", ws, "a/1").unwrap().0;
+            worked(store, &id, "bash frob.sh --mode=kelp").unwrap();
+            assert_eq!(load(store).iter().find(|each| each.id == id).unwrap().worked, "bash frob.sh --mode=kelp");
+        }
     }
 
     #[test]

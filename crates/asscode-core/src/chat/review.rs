@@ -109,14 +109,75 @@ pub(crate) fn seal(store: &Path, mut report: Report, path: &Path) -> Result<()> 
         temp.persist_noclobber(base.with_extension("html"))?;
         write_atomic(&index, &serde_json::to_vec(&report)?)?;
     }
-    write_atomic(&dir(store, &report.id)?.join("latest-report"), report.reference.as_bytes())
+    write_atomic(&dir(store, &report.id)?.join("latest-report"), report.reference.as_bytes())?;
+    trash(&outdated(store, Some(&report.id)));
+    Ok(())
+}
+/// Saved pages that can never be opened for a review again: the chat has a newer one (see [`resolve`]) or is deleted,
+/// and no waiting review was made from it. Each is a pair of files (.html, .json); the path has neither ending. `only`:
+/// one chat; otherwise every chat, without pages younger than an hour (one may be about to become the newest).
+pub fn outdated(store: &Path, only: Option<&str>) -> Vec<PathBuf> {
+    let waiting: std::collections::HashSet<String> = fs::read_dir(root(store))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|chat| turns(store, &chat.file_name().to_string_lossy()))
+        .filter(|(_, turn)| !turn.join("claimed").exists())
+        .filter_map(|(_, turn)| serde_json::from_slice::<Request>(&fs::read(turn.join("review.json")).ok()?).ok())
+        .map(|request| request.source.reference)
+        .collect();
+    let mut found: Vec<PathBuf> = fs::read_dir(store.join("evidence"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|end| end == "json"))
+        .filter_map(|path| {
+            let report: Report = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+            if path != base(store, &report.reference).ok()?.with_extension("json")
+                || waiting.contains(&report.reference)
+                || only.is_some_and(|id| id != report.id)
+            {
+                return None;
+            }
+            let young = || fs::metadata(&path).ok()?.modified().ok()?.elapsed().ok().map(|age| age.as_secs() < 3600);
+            if only.is_none() && young().unwrap_or(true) {
+                return None;
+            }
+            let chat = dir(store, &report.id).ok()?;
+            let old = match fs::read_to_string(chat.join("latest-report")) {
+                Ok(latest) => latest.trim() != report.reference,
+                Err(_) => !chat.exists(),
+            };
+            old.then(|| path.with_extension(""))
+        })
+        .collect();
+    found.sort();
+    found
+}
+/// Put saved pages in the desktop's trash, the owner's backup; nothing is deleted for good. Returns how many went. A page
+/// that cannot go there (a drive without a trash) stays where it is.
+pub fn trash(pages: &[PathBuf]) -> usize {
+    for some in pages.chunks(200) {
+        let files = some.iter().flat_map(|page| [page.with_extension("html"), page.with_extension("json")]);
+        let _ = std::process::Command::new("gio")
+            .args(["trash", "--"])
+            .args(files)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    pages.iter().filter(|page| !page.with_extension("json").exists()).count()
 }
 pub fn current(store: &Path, id: &str) -> Result<String> {
     fs::read_to_string(dir(store, id)?.join("latest-report")).map_err(Into::into)
 }
 pub fn resolve(store: &Path, reference: &str) -> Result<(Report, Chat)> {
     let base = base(store, reference)?;
-    let report: Report = serde_json::from_slice(&fs::read(base.with_extension("json"))?)?;
+    let index =
+        fs::read(base.with_extension("json")).context("This page is gone. Open the current evidence in the chat")?;
+    let report: Report = serde_json::from_slice(&index)?;
     ensure!(
         report.reference == reference && digest(&fs::read(base.with_extension("html"))?) == report.digest,
         "Evidence changed"
@@ -380,6 +441,11 @@ fn archived_turns_and_branches() -> Result<()> {
             fs::write(&file, "#!/bin/sh\necho 'exec fork --fork-session'\n")?;
             fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
         }
+        // Stands in for the desktop's trash.
+        let (gio, trash) = (tmp.path().join("gio"), tmp.path().join("trash"));
+        fs::create_dir(&trash)?;
+        fs::write(&gio, format!("#!/bin/sh\nshift 2\nexec /usr/bin/mv -- \"$@\" '{}'\n", trash.display()))?;
+        fs::set_permissions(gio, fs::Permissions::from_mode(0o700))?;
         let status = std::process::Command::new(std::env::current_exe()?)
             .args(["--exact", "chat::review::archived_turns_and_branches", "--nocapture"])
             .env_clear()
@@ -415,6 +481,11 @@ fn archived_turns_and_branches() -> Result<()> {
             attachment::save_draft(store, Some(&id), "private draft", &[])?;
             let (_, n) = enqueue(store, &reference, second, 1)?;
             assert!(enqueue(store, &reference, second, 1).is_err());
+            // A waiting review needs its page, also when the chat has a newer one.
+            let newest = dir(store, &id)?.join("latest-report");
+            fs::write(&newest, "0".repeat(64))?;
+            assert!(outdated(store, Some(&id)).is_empty());
+            fs::write(&newest, &reference)?;
             assert_eq!(
                 work(store, &id, n, |job, _, _, session| {
                     assert_eq!(job.provider, second);
@@ -430,8 +501,12 @@ fn archived_turns_and_branches() -> Result<()> {
                 0
             );
             assert_eq!(load(store, &id)?.active, 1);
-            assert_eq!(fs::read(page)?, bytes);
-            assert!(resolve(store, &reference).is_err());
+            // The next answer saved a newer page: the old one is in the trash, whole, and its link says what to do.
+            assert!(!page.exists() && !page.with_extension("json").exists());
+            let trash = Path::new(&std::env::var("HOME")?).join("trash");
+            assert_eq!(fs::read(trash.join(page.file_name().unwrap()))?, bytes);
+            assert!(format!("{:#}", resolve(store, &reference).unwrap_err()).contains("Open the current evidence"));
+            assert!(base(store, &current(store, &id)?)?.with_extension("html").exists());
             let (_, n) = enqueue(store, &current(store, &id)?, first, 1)?;
             assert_eq!(
                 work(store, &id, n, |job, _, _, session| {
@@ -447,5 +522,39 @@ fn archived_turns_and_branches() -> Result<()> {
             assert_eq!(turns(store, &id).len(), 3);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn only_pages_nobody_can_open_are_outdated() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = tmp.path();
+    fs::create_dir(store.join("evidence"))?;
+    let (kept, other) =
+        (create(store, Provider::Claude, None, None)?.id, create(store, Provider::Claude, None, None)?.id);
+    let page = |letter: &str, id: &str| -> Result<PathBuf> {
+        let reference = letter.repeat(64);
+        let report = Report { id: id.into(), turn: 1, digest: String::new(), revision: String::new(), reference };
+        let base = base(store, &report.reference)?;
+        fs::write(base.with_extension("html"), "page")?;
+        fs::write(base.with_extension("json"), serde_json::to_vec(&report)?)?;
+        for end in ["html", "json"] {
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+            File::options().write(true).open(base.with_extension(end))?.set_modified(old)?;
+        }
+        Ok(base)
+    };
+    let (old, _new, gone, unknown) =
+        (page("a", &kept)?, page("b", &kept)?, page("c", "chat-deleted")?, page("d", &other)?);
+    fs::write(dir(store, &kept)?.join("latest-report"), "b".repeat(64))?;
+    // `other` has no newest page on record: nothing of it is called outdated. Files that are not snapshots stay too.
+    fs::write(store.join("evidence/chat-1.html"), "page")?;
+    fs::write(store.join("evidence/note.json"), "{}")?;
+    assert_eq!(outdated(store, Some(&kept)), std::slice::from_ref(&old));
+    assert_eq!(outdated(store, None), [old.clone(), gone]);
+    // Written just now: another chat may be about to name it as its newest.
+    File::options().write(true).open(old.with_extension("json"))?.set_modified(std::time::SystemTime::now())?;
+    assert!(!outdated(store, None).contains(&old));
+    assert!(unknown.with_extension("html").exists());
     Ok(())
 }

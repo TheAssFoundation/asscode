@@ -124,7 +124,6 @@ pub const PAGE_SETTINGS: i32 = 7;
 pub const PAGE_CHAT: i32 = 8;
 pub const PAGE_MEMORY: i32 = 9;
 pub const PAGE_USAGE: i32 = 10;
-pub const PAGE_GITHUB: i32 = 11;
 pub const PAGE_FAILURES: i32 = 12;
 
 pub fn is_task_page(page: i32) -> bool {
@@ -697,7 +696,6 @@ impl Backend {
             1 => self.handoff_view(&mut view)?,
             2 => self.approval_view(&mut view)?,
             3 => view.title = "Folders".into(),
-            PAGE_GITHUB => view.title = "GitHub".into(),
             PAGE_USAGE => {
                 view.title = "Usage".into();
                 view.subtitle = "Included plan allowance, as each provider reports it · Usage Meter".into();

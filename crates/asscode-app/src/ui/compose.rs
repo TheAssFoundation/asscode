@@ -72,7 +72,7 @@ pub(super) fn build(desk: &Desk) -> Compose {
     brief_row.append(&plan_only);
     composer.append(&brief_row);
     composer.append(&title);
-    let choices = horizontal(7);
+    let choices = crate::fit::row(7);
     let provider_names = gtk::StringList::new(&[]);
     let provider_pick = gtk::DropDown::builder().model(&provider_names).build();
     provider_pick.set_widget_name("provider");
@@ -92,6 +92,9 @@ pub(super) fn build(desk: &Desk) -> Compose {
         field.append(&widget);
         choices.append(&field);
     }
+    let crab = crate::crab::beside(&provider_pick, crate::chat_ui::is_claude(providers));
+    crab.set_widget_name("job-crab");
+    choices.append(&crab);
     composer.append(&choices);
     let provider_note = label("", "muted");
     provider_note.set_widget_name("provider-note");
@@ -150,9 +153,13 @@ pub(super) fn build(desk: &Desk) -> Compose {
     let (edit, input) = editor(false);
     input.set_widget_name("job-input");
     composer.append(&edit);
-    let save_row = horizontal(7);
+    let save_row = crate::fit::row(7);
     let submit = gtk::Button::with_label("Queue job");
     submit.set_widget_name("submit-job");
+    // Its text names the model: on a narrow tile it is cut off with dots. (GTK 4.12; before that it stays wide.)
+    if submit.find_property("can-shrink").is_some() {
+        submit.set_property("can-shrink", true);
+    }
     submit.add_css_class("suggested-action");
     let back = gtk::Button::with_label("Back");
     save_row.append(&back);

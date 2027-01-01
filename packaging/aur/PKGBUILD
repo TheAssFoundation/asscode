@@ -1,6 +1,6 @@
 # Maintainer: TheAssFoundation <https://github.com/TheAssFoundation>
 pkgname=asscode
-pkgver=1.0.55
+pkgver=1.0.56
 pkgrel=1
 pkgdesc="Coding-agent workspace for Claude, Codex and Ollama with sandboxed tools and optional desktop commands"
 arch=('x86_64')
@@ -13,7 +13,7 @@ makedepends=('cargo' 'gcc')
 optdepends=('claude-code: Claude models on your Claude plan (the claude command)'
             'openai-codex: OpenAI models on your ChatGPT plan (the codex command)'
             'ollama: local models'
-            'github-cli: GitHub sign-in, clone, push and pull requests'
+            'github-cli: gh, for desktop commands that work with GitHub'
             'espeak-ng: speech when a model tells you something'
             'plasma-workspace: the Usage Meter widget (local.usagemeter) for the panel or desktop')
 install=asscode.install

@@ -201,7 +201,8 @@ fn ship_prompt(project: &Path, missing: &str) -> String {
         "[AssCode, finish check] You said this chat is finished, but {missing} ({}).\n\nThe owner's rule: after the tests \
          pass, commit, push to GitHub and install locally, every time. Run {SHIP} \"commit message\" there with a \
          desktop command in the background: it does all of it in that order and stops at the first failure. If a check \
-         fails, fix the cause; never skip a check. The install opens a password window for the owner. Do not touch the \
+         fails, fix the cause; never skip a check. A file that only served the work is not committed: put it in the trash \
+         (gio trash FILE), and never empty the trash. The install opens a password window for the owner. Do not touch the \
          AUR unless the owner asked for it. Then report what was shipped.",
         project.display()
     )

@@ -38,7 +38,7 @@ impl Widgets {
 
     fn visible(&self, page: i32, view: &View) {
         let queue = is_task_page(page);
-        self.tasks.scroll.set_visible(page != 3 && page != PAGE_USAGE && page != PAGE_GITHUB);
+        self.tasks.scroll.set_visible(page != 3 && page != PAGE_USAGE);
         self.openers.local.set_visible(queue || page == 1);
         self.openers.task_json.set_visible(page == PAGE_QUEUE);
         self.openers.queue_brief.set_visible(page == 1 && view.selection.starts_with("file:"));
@@ -147,9 +147,6 @@ impl Widgets {
             2 => "Allow or deny the exact sandbox command.".into(),
             3 => "The folders models may work in. Nothing else on your computer is visible to them.".into(),
             PAGE_SETTINGS => "What models may do beyond the workspace. All off by default.".into(),
-            PAGE_GITHUB => {
-                "Issues and pull requests, clone, and pushes you approve. Models have no access to this.".into()
-            }
             PAGE_CHAT => "Talk to a model. Each tab is one conversation it remembers.".into(),
             PAGE_USAGE => "Usage Meter readings for Claude and OpenAI.".into(),
             PAGE_MEMORY => "What models remember about each workspace between sessions.".into(),

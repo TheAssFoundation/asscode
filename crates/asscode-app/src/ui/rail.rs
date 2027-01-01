@@ -71,7 +71,6 @@ pub(super) fn build() -> Rail {
         (1, "Handoffs", "emblem-shared-symbolic"),
         (2, "Approvals", "emblem-default-symbolic"),
         (3, "Folders", "folder-symbolic"),
-        (PAGE_GITHUB, "GitHub", "applications-internet-symbolic"),
         (PAGE_MEMORY, "Memory", "accessories-dictionary-symbolic"),
         (PAGE_FAILURES, "Failures", "dialog-warning-symbolic"),
         (PAGE_USAGE, "Usage", "asscode-usage-symbolic"),

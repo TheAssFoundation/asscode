@@ -28,7 +28,8 @@ fn remembers(provider: Provider, model: Option<&str>) {
     assert!(answer.text.contains("OSPREY-58"), "the chat forgot: {answer:?}");
     let saved = chat::load(store, &made.id).unwrap();
     assert!(saved.session.started && saved.session.id.is_some());
-    assert_eq!(saved.title, "Remember the code word OSPREY-58. Reply only OK.");
+    // The chat's own provider names it with the first answer (since 25 December 2026).
+    assert!(!saved.title.is_empty() && saved.title.chars().count() <= 61, "{}", saved.title);
     assert_eq!(chat::messages(store, &made.id).len(), 4);
 }
 
@@ -361,22 +362,29 @@ fn codex_makes_a_file_in_a_new_folder() {
 }
 
 #[test]
-#[ignore = "uses the Claude and ChatGPT plans (one short message each)"]
-fn a_chosen_model_is_used() {
-    for (provider, model) in [(Provider::Claude, "opus"), (Provider::OpenAi, "gpt-6.2-astra")] {
-        let dir = store();
-        let store = dir.path();
-        let made = chat::create(store, provider, Some(model.into()), None).unwrap();
-        let turn = chat::send(store, &made.id, "Reply with the single word READY.").unwrap();
-        assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{model}: {:?}", last(store, &made.id));
-        assert!(last(store, &made.id).text.contains("READY"), "{model}");
-        let stream =
-            fs::read_to_string(store.join("chats").join(&made.id).join("turns/1/stream.txt")).unwrap_or_default();
-        let result: serde_json::Value =
-            serde_json::from_slice(&fs::read(store.join("chats").join(&made.id).join("turns/1/result.json")).unwrap())
-                .unwrap();
-        println!("{model}: ok ({} chars streamed), CLI used {}", stream.len(), result["model_used"]);
-    }
+#[ignore = "uses the Claude plan (one short message)"]
+fn a_chosen_claude_model_is_used() {
+    answers_with(Provider::Claude, "opus");
+}
+
+#[test]
+#[ignore = "uses the ChatGPT plan (one short message)"]
+fn a_chosen_codex_model_is_used() {
+    answers_with(Provider::OpenAi, "gpt-6.2-astra");
+}
+
+fn answers_with(provider: Provider, model: &str) {
+    let dir = store();
+    let store = dir.path();
+    let made = chat::create(store, provider, Some(model.into()), None).unwrap();
+    let turn = chat::send(store, &made.id, "Reply with the single word READY.").unwrap();
+    assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{model}: {:?}", last(store, &made.id));
+    assert!(last(store, &made.id).text.contains("READY"), "{model}");
+    let stream = fs::read_to_string(store.join("chats").join(&made.id).join("turns/1/stream.txt")).unwrap_or_default();
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(store.join("chats").join(&made.id).join("turns/1/result.json")).unwrap())
+            .unwrap();
+    println!("{model}: ok ({} chars streamed), CLI used {}", stream.len(), result["model_used"]);
 }
 
 #[test]
@@ -486,8 +494,18 @@ fn evidence_pages_show_the_work_and_never_run_model_text() {
 }
 
 #[test]
-#[ignore = "uses one included plan turn per provider, plus readiness checks if required"]
-fn chat_attachment_vision() {
+#[ignore = "uses the Claude plan (one turn)"]
+fn claude_sees_attachments() {
+    sees_attachments(Provider::Claude);
+}
+
+#[test]
+#[ignore = "uses the ChatGPT plan (one turn)"]
+fn codex_sees_attachments() {
+    sees_attachments(Provider::OpenAi);
+}
+
+fn sees_attachments(provider: Provider) {
     use chat::attachment::Attachment;
     let temp = store();
     let store = temp.path();
@@ -502,19 +520,13 @@ fn chat_attachment_vision() {
     }
     image.save(&picture).unwrap();
     let files = [Attachment::read(&note).unwrap(), Attachment::read(&picture).unwrap()];
-    let mut passed = 0;
-    for provider in [Provider::Claude, Provider::OpenAi] {
-        let made = chat::create(store, provider, None, None).unwrap();
-        let turn=chat::send_files(store,&made.id,"Only reply with the code from the text file, then the color and shape in the center of the image, in English. No tools.",&files).unwrap();
-        let code = chat::turn_worker(store, &made.id, turn);
-        let answer = last(store, &made.id).text.to_ascii_lowercase();
-        let checks = ["plum72", "blue", "circle"].map(|s| answer.contains(s));
-        println!("{provider:?} worker={code} text/color/shape={checks:?}");
-        if code == 0 && checks == [true; 3] {
-            passed += 1;
-        }
-    }
-    assert_eq!(passed, 2);
+    let made = chat::create(store, provider, None, None).unwrap();
+    let ask = "Only reply with the code from the text file, then the color and shape in the center of the image, in English. \
+               No tools.";
+    let turn = chat::send_files(store, &made.id, ask, &files).unwrap();
+    assert_eq!(chat::turn_worker(store, &made.id, turn), 0, "{:?}", last(store, &made.id));
+    let answer = last(store, &made.id).text.to_ascii_lowercase();
+    assert!(["plum72", "blue", "circle"].iter().all(|word| answer.contains(word)), "{answer}");
 }
 
 /// A real first turn is killed while Claude answers (as a logout does); the continuation takes up the session the

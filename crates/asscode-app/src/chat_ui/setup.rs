@@ -21,6 +21,15 @@ pub(super) struct Lists {
     pub(super) refresh_providers: Rc<dyn Fn()>,
 }
 
+/// Whether an entry of a provider list is Claude. Entry 0 is "Choose a provider…".
+pub(crate) fn is_claude(providers: &Rc<RefCell<Vec<Status>>>) -> impl Fn(u32) -> bool + 'static {
+    let providers = Rc::clone(providers);
+    move |index| {
+        let index = index.checked_sub(1).map(|index| index as usize);
+        index.and_then(|index| providers.borrow().get(index).map(|status| status.provider == "claude")).unwrap_or(false)
+    }
+}
+
 impl Setup {
     pub(super) fn new(
         inner: &gtk::Box,
@@ -47,6 +56,9 @@ impl Setup {
             setup.append(&field);
         }
         use_tools.set_valign(gtk::Align::End);
+        let crab = crate::crab::beside(&provider_pick, is_claude(&providers));
+        crab.set_widget_name("chat-crab");
+        setup.append(&crab);
         setup.append(&use_tools);
         let route_note = label("", "muted");
         route_note.set_widget_name("chat-route");

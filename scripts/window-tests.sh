@@ -2,7 +2,7 @@
 # window-tests.sh OUTDIR TARGETDIR [TEST|tile:SIZE]...: AssCode's window tests, each on an invisible display of its own, at most 7 at once.
 # Without names: every window test, every tile size, then the long chat alone (it measures speed). TARGETDIR holds the built tests.
 # ASSCODE_HEADLESS is a folder with run.sh (an invisible cage display) and wlr-randr; default dist/headless (a link, not in git).
-# Left out, because they need a model or are helpers of another test: local_route_preview, draft_process_reader.
+# Left out, because it is a helper of another test: draft_process_reader.
 set -uo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd); O=$(realpath -m "$1"); T=$(realpath "$2"); shift 2
 H=$(realpath -m "${ASSCODE_HEADLESS:-$R/dist/headless}"); randr=$H/pkg/wlr-randr/x/usr/bin/wlr-randr
@@ -12,7 +12,7 @@ BIN=$(CARGO_TARGET_DIR=$T cargo test --locked -p asscode-app --no-run 2>&1 | sed
 test -x "$BIN" || { echo "no window test program" >&2; exit 1; }
 alone=
 if [ $# = 0 ]; then
-  mapfile -t all < <("$BIN" --list --ignored | sed -n 's/^ui::tests::\(.*\): test$/\1/p' | grep -vxE 'long_chat_stays_cheap|draft_process_reader|local_route_preview|every_page_fits_every_tile')
+  mapfile -t all < <("$BIN" --list --ignored | sed -n 's/^ui::tests::\(.*\): test$/\1/p' | grep -vxE 'long_chat_stays_cheap|draft_process_reader|every_page_fits_every_tile')
   [ "${#all[@]}" -ge 15 ] || { echo "only ${#all[@]} window tests found" >&2; exit 1; }
   set -- "${all[@]}" tile:{whole,half,quarter,tall-quarter,eighth,sixteenth,strip}; alone=long_chat_stays_cheap
 fi

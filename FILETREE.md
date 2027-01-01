@@ -17,7 +17,7 @@ asscode/
 ├── {README,SECURITY,DECISIONS,PROGRESS,SESSION,FILETREE}.md
 ├── LICENSE                    # GPL v3 text; workspace selects GPL-3.0-or-later
 ├── crates/
-│   ├── asscode-app/           # GTK desktop: Chat (chat_ui.rs), Memory (memory_ui.rs), Folders (folders_ui.rs + folders.rs, the managed policy), shared context settings (context_ui.rs), the GitHub page and sign-in (github_ui.rs), messages models show or speak (announce.rs), notifications (notify.rs), questions (questions_ui.rs), supervisor autostart, jobs, dialogs; assets/ (logo SVG + built-in 128 px PNG for the toolbar button)
+│   ├── asscode-app/           # GTK desktop: Chat (chat_ui.rs), Memory (memory_ui.rs), Folders (folders_ui.rs + folders.rs, the managed policy), shared context settings (context_ui.rs), messages models show or speak (announce.rs), notifications (notify.rs), questions (questions_ui.rs), supervisor autostart, jobs, dialogs; assets/ (logo SVG + built-in 128 px PNG for the toolbar button)
 │   │   ├── src/ui.rs           # Main window, running build in the title bar, navigation and settings
 │   │   ├── src/ui/            # One file per page and per part of the window: rail, tasks, handoffs, compose, settings, sign_ins; show.rs draws a new state, worker.rs runs actions
 │   │   ├── src/widgets.rs      # Small widgets every page uses: labels, dates, rows, editors, notices
@@ -32,6 +32,7 @@ asscode/
 │   │   ├── src/text_size.rs    # Window-wide text size (scales this process's GTK font setting)
 │   │   ├── src/fit.rs          # wrapping rows, scrolling pages, panes that turn: the window takes any size
 │   │   ├── src/ring.rs         # round plan gauges
+│   │   ├── src/crab.rs         # the crab that snaps his claws when Claude is chosen
 │   │   └── src/ui_test.rs      # GTK interaction and window checks; the long operator test by subject in src/ui_test/
 │   ├── asscode-cli/           # JSON CLI for policy, sandbox, approval, queue and sessions; progress.rs (qualify rows)
 │   ├── asscode-context/       # Shared context from other apps: built-in rules (lib.rs), deny list (guard.rs), finding and reading files (read.rs), history search (history.rs)
@@ -43,7 +44,6 @@ asscode/
 │   │   ├── src/supervisor.rs  # Worker lifecycle, activity sampling, idle pause and hard deadlines
 │   │   ├── src/queue.rs       # Durable states, receipts, owner feedback, resume and revision requeue
 │   │   ├── src/isolation.rs   # Supervisor-managed Git worktrees, checkpoint diffs and owner decisions
-│   │   ├── src/github.rs      # GitHub for the owner through gh: read, clone, reviewed push, pull requests
 │   │   └── src/job.rs         # Plan restoration, usage readings, result contracts and advisory review
 │   ├── asscode-mcp/           # stdio MCP tool server, checkpoints/diff/undo, parallel workspace scan (scan.rs), shared visibility rules, symbolic-link resolution and the owner's access report (access.rs), web helper (web/asscode_web.py), qualification suite, client of its own server for local models (client.rs)
 │   │   ├── src/{files,search,shell,overlay,owner,notes,web}.rs # The tools by family; lib.rs joins them and serves
@@ -92,6 +92,7 @@ asscode/
 │   └── tests/test_unreal_run.py # Made-up process table plus real processes under a test-only program name
 ├── scripts/                   # Per-user CLI, GTK launcher and web search (SearXNG) installers; e2e-job.sh (a real job end to end, claude|openai|ollama); package-tarball.sh (release tarball); aur-publish.sh (push packaging/aur to the AUR)
 │   ├── ship.sh                # The everyday way: every check, then commit, push and install; never the AUR
+│   ├── tidy.py                # After a push: leftovers of finished work in dist/ go to the trash
 │   ├── window-tests.sh        # The window tests, each on its own invisible display
 │   ├── finish-release.sh      # Verify the reviewed release, tag it, check GitHub provenance and publish the AUR recipe
 │   └── check-shared-context.sh # Owner-side check of the shared context rules and CLIs, apart from the installed AssCode

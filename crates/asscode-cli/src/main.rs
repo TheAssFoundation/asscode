@@ -49,6 +49,7 @@ fn run() -> Result<()> {
   asscode journal RUN_FOLDER...                    # tool calls of cut-off runs: finished, in flight, landed or not
   asscode changes STORE TASK                       # the files a task's model changed, as diffs
   asscode evidence STORE TASK|CHAT                 # a self-contained HTML evidence page for a job or chat
+  asscode evidence-tidy STORE [--trash]            # old evidence pages no chat can use; --trash moves them to the trash
   asscode context STORE                            # what each shared app's folder holds, and what is on
   asscode context STORE <on|off> SOURCE            # share an app's context with new sessions, or stop
   asscode context STORE search PHRASE              # search the shared apps' past sessions
@@ -113,6 +114,17 @@ fn run() -> Result<()> {
                 asscode_core::evidence::task_page(Path::new(store), item)?
             };
             json!({"page": page})
+        }
+        // Saved evidence pages no chat can use any more. Without --trash it only lists them.
+        [action, store, flag @ ..] if action == "evidence-tidy" && (flag.is_empty() || flag == ["--trash"]) => {
+            let pages = asscode_core::chat::review::outdated(Path::new(store), None);
+            let bytes: u64 = pages
+                .iter()
+                .filter_map(|page| std::fs::metadata(page.with_extension("html")).ok())
+                .map(|file| file.len())
+                .sum();
+            let trashed = if flag.is_empty() { 0 } else { asscode_core::chat::review::trash(&pages) };
+            json!({"outdated": pages.len(), "bytes": bytes, "trashed": trashed, "pages": pages})
         }
         [action, store] if action == "context" => {
             let sources = asscode_context::sources(Path::new(store));

@@ -208,7 +208,6 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
                     PAGE_MEMORY => "memory",
                     PAGE_FAILURES => "failures",
                     3 => "folders",
-                    PAGE_GITHUB => "github",
                     _ => "browser",
                 });
                 if page == PAGE_SETTINGS {
@@ -242,37 +241,17 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
         send_action(Action::Service(!online));
     });
     compose.connect(&desk, &openers, &gate);
-    // The GitHub page. A job from an issue goes through New job like any other, with its text filled in.
-    let (github_page, github_split) = crate::github_ui::build(
-        win.clone().upcast(),
-        desk.notice.clone(),
-        Rc::new(|| {
-            crate::folders::Places::from_env()
-                .and_then(|places| crate::folders::list(&places))
-                .map(|folders| folders.into_iter().map(|folder| folder.path).collect())
-                .unwrap_or_default()
-        }),
-        {
-            let (local, title, input) = (openers.local.clone(), compose.title.clone(), compose.input.clone());
-            Rc::new(move |name: &str, prompt: &str| {
-                local.emit_clicked();
-                title.set_text(name);
-                input.buffer().set_text(prompt);
-            })
-        },
-    );
-    desk.add_page(&github_page, "github");
     win.set_child(Some(&shell));
     // What changes with the size of the tile. The limits grow with the text size.
     {
         let (content, side, summary) = (content.clone(), rail.fit(), summary.clone());
-        let splits: Vec<_> = github_split.into_iter().chain([tasks.work.clone()]).collect();
+        let split = tasks.work.clone();
         let layout = Rc::clone(&layout);
         crate::fit::follow(&win, move |width, height| {
             let text = i32::from(layout.borrow().text_size.unwrap_or(crate::text_size::DEFAULT));
             let narrow = width < 700 * text / 100;
             let short = height < 640 * text / 100;
-            splits.iter().for_each(|split| split.narrow(narrow));
+            split.narrow(narrow);
             margins(&content, if narrow || short { 6 } else { 16 });
             side(short);
             summary.set_visible(!short);

@@ -546,9 +546,35 @@ fn evidence_chooser() {
 }
 
 #[test]
-#[ignore = "requires a private display and a fixture Ollama daemon"]
+#[ignore = "isolated GTK display"]
 fn local_route_preview() {
-    let Some(proof) = std::env::var_os("ASSCODE_LOCAL_PROOF").map(std::path::PathBuf::from) else { return };
+    if !in_own_process("local_route_preview") {
+        return;
+    }
+    let pictures = tempfile::tempdir().unwrap();
+    let proof = std::env::var_os("ASSCODE_LONG_PROOF").map_or(pictures.path().to_owned(), PathBuf::from);
+    // A pretend Ollama with one model, on this computer only.
+    let daemon = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("asscode");
+    fs::create_dir_all(&config).unwrap();
+    let address = daemon.local_addr().unwrap();
+    fs::write(config.join("providers.toml"), format!("local_only = true\nollama_url = \"http://{address}\"\n"))
+        .unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        for mut caller in daemon.incoming().flatten() {
+            let lines = std::io::BufReader::new(caller.try_clone().unwrap()).lines().map_while(|line| line.ok());
+            let asked: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            let model = format!("{{\"name\":\"test:4b\",\"model\":\"test:4b\",\"digest\":\"{}\"}}", "a".repeat(64));
+            let body = match asked.first().and_then(|line| line.split(' ').nth(1)) {
+                Some("/api/version") => "{\"version\":\"fixture\"}".into(),
+                Some("/api/status") => "{\"cloud\":{\"disabled\":true}}".into(),
+                Some("/api/tags") => format!("{{\"models\":[{model}]}}"),
+                _ => "{}".to_owned(),
+            };
+            let _ = write!(caller, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
     assert!(asscode_providers::Config::load().unwrap().local_only);
     gtk::init().unwrap();
     let tmp = tempfile::tempdir().unwrap();
@@ -576,7 +602,6 @@ fn local_route_preview() {
     widget::<gtk::ToggleButton>(&root, "nav-7").set_active(true);
     let login = widget::<gtk::Button>(&root, "claude-login");
     wait_for(|| login.is_mapped());
-    assert!(widget::<gtk::Label>(&root, "github-login-state").text().contains("disabled"));
     assert!(!login.is_sensitive());
     assert!(!widget::<gtk::Button>(&root, "codex-login").is_sensitive());
     let scroller =
@@ -1151,6 +1176,62 @@ fn status_bar() {
     win.close();
 }
 
+/// Choosing Claude brings the crab: he snaps his claws three times, slowly enough to see, and ends with open claws. Any
+/// other choice sends him away, and a list that is only filled in again leaves him in peace.
+#[test]
+#[ignore = "isolated GTK display"]
+fn claude_brings_the_crab() {
+    gtk::init().unwrap();
+    gtk::Settings::default().unwrap().set_gtk_enable_animations(true);
+    let names = gtk::StringList::new(&["Choose", "Claude", "Codex"]);
+    let pick = gtk::DropDown::builder().model(&names).build();
+    let crab = crate::crab::beside(&pick, |index| index == 1);
+    let row = crate::fit::row(7);
+    row.append(&pick);
+    row.append(&crab);
+    let win = gtk::ApplicationWindow::builder().child(&row).default_width(400).build();
+    win.present();
+    wait_for(|| pick.is_mapped());
+    assert!(!crab.is_visible());
+    // Every change of the claws with its time, until they have been still for a second.
+    let watch = || {
+        let (start, last) = (Instant::now(), std::cell::Cell::new(Instant::now()));
+        let (seen, shut) = (RefCell::new(Vec::new()), std::cell::Cell::new(false));
+        wait_for(|| {
+            if crab.has_css_class("shut") != shut.get() {
+                shut.set(!shut.get());
+                last.set(Instant::now());
+                seen.borrow_mut().push(start.elapsed().as_millis());
+            }
+            last.get().elapsed().as_millis() > 1000
+        });
+        seen.into_inner()
+    };
+    pick.set_selected(1);
+    let seen = watch();
+    assert!(crab.is_mapped() && !crab.has_css_class("shut"), "he stays, with open claws");
+    assert_eq!(seen.len(), 6, "three snaps: {seen:?}");
+    assert!(seen.windows(2).all(|pair| pair[1] - pair[0] >= 150), "slow enough to see: {seen:?}");
+    if let Some(dir) = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from) {
+        wait_for(|| capture_view(&win, &row, &dir.join("crab.png")).is_ok());
+    }
+    // The list is filled in again, as Refresh does.
+    names.splice(0, 3, &["Choose", "Claude", "Codex"]);
+    pick.set_selected(1);
+    assert!(watch().is_empty() && crab.is_visible());
+    pick.set_selected(2);
+    wait_for(|| !crab.is_visible());
+    pick.set_selected(1);
+    assert_eq!(watch().len(), 6, "chosen again, he snaps again");
+    // A desktop with animations switched off: he is there and holds still.
+    pick.set_selected(0);
+    wait_for(|| !crab.is_visible());
+    gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
+    pick.set_selected(1);
+    assert!(watch().is_empty() && crab.is_visible());
+    win.close();
+}
+
 /// Decisions asked together: one window with all of them, nothing sent while one is open, every answer handed over at
 /// once; a window that is closed comes back; one question alone looks as before.
 #[test]
@@ -1427,7 +1508,6 @@ fn every_rail_item_opens_its_page() {
         (1, "browser", "Handoffs"),
         (3, "folders", "Folders"),
         (2, "browser", "Approvals"),
-        (PAGE_GITHUB, "github", "GitHub"),
         (PAGE_USAGE, "browser", "Usage"),
         (PAGE_CHAT, "chat", "Chat"),
     ] {
@@ -1513,6 +1593,29 @@ fn owners_text_size() -> Option<u16> {
     Some(std::env::var("ASSCODE_TEXT").map_or(120, |size| size.parse().unwrap()))
 }
 
+/// A stand-in for a Claude that is signed in, in the test's own home folder.
+fn signed_in_claude() {
+    let bin = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), "#!/bin/sh\necho '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n").unwrap();
+    fs::set_permissions(bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", bin.display())) };
+}
+
+/// Choose Claude, so the pages are measured with the crab on them.
+fn choose_claude(root: &gtk::Widget, list: &str, crab: &str) {
+    let pick = widget::<gtk::DropDown>(root, list);
+    let find = || {
+        let names = pick.model().unwrap();
+        let name = |index| names.item(index).and_downcast::<gtk::StringObject>().unwrap().string();
+        (0..names.n_items()).find(|index| name(*index) == "Claude")
+    };
+    wait_for(|| find().is_some());
+    pick.set_selected(find().unwrap());
+    wait_for(|| widget::<gtk::DrawingArea>(root, crab).is_mapped());
+}
+
 /// The owner's desktop tiles every window and never asks what size a program would like (1 January 2027: "make asscode
 /// conform"). At each tile size every page must lie inside the window. ASSCODE_RESIZE is wlr-randr: the invisible
 /// display keeps the window as large as itself, so its size is the tile's.
@@ -1526,6 +1629,7 @@ fn every_page_fits_every_tile() {
     }
     let randr = std::env::var_os("ASSCODE_RESIZE").expect("ASSCODE_RESIZE");
     owners_theme();
+    signed_in_claude();
     gtk::init().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
@@ -1604,7 +1708,6 @@ fn every_page_fits_every_tile() {
             (PAGE_QUEUE, "queue"),
             (1, "handoffs"),
             (3, "folders"),
-            (PAGE_GITHUB, "github"),
             (PAGE_MEMORY, "memory"),
             (PAGE_FAILURES, "failures"),
             (PAGE_USAGE, "usage"),
@@ -1613,10 +1716,14 @@ fn every_page_fits_every_tile() {
             (-2, "new-chat"),
         ] {
             match page {
-                -1 => widget::<gtk::Button>(&root, "new-job").emit_clicked(),
+                -1 => {
+                    widget::<gtk::Button>(&root, "new-job").emit_clicked();
+                    choose_claude(&root, "provider", "job-crab");
+                }
                 -2 => {
                     widget::<gtk::ToggleButton>(&root, &format!("nav-{PAGE_CHAT}")).emit_clicked();
                     widget::<gtk::Button>(&root, "new-chat").emit_clicked();
+                    choose_claude(&root, "chat-provider", "chat-crab");
                 }
                 page => widget::<gtk::ToggleButton>(&root, &format!("nav-{page}")).emit_clicked(),
             }
@@ -1759,7 +1866,6 @@ fn window_fits_a_quarter_screen() {
         "memory",
         "failures",
         "folders",
-        "github",
         "usage",
         "review",
         "history",

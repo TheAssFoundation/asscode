@@ -10,6 +10,7 @@ mod reading;
 mod reviewer;
 mod sending;
 mod setup;
+pub(crate) use setup::is_claude;
 mod tabs;
 mod tool_tree;
 use crate::widgets::{date, label};

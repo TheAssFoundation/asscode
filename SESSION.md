@@ -1,5 +1,13 @@
 # Session
 
+## 2027-01-01 EST: AC-65, tidying, the crab, no GitHub page (1.0.56-1)
+
+`ship.sh` ends with `scripts/tidy.py` (`--dry` lists). A folder in dist/ stays while an open BACKLOG row or an unfinished
+handoff names it, or for a day after its last change. On this desktop nothing trims the trash (the limits in `ktrashrc`
+are KDE's), so the trash only grows until the owner decides. Live tests: put the built `asscode` first on PATH, give a
+private XDG_DATA_HOME, run `qualify --tools-only` and `qualify --for claude`, then each test in a process of its own.
+Going back: asscode-1.0.55-1 in dist/.
+
 ## 2027-01-01 EST: AC-64, test, commit, push, install (1.0.55-1)
 
 Standing rule: every finished change goes through `scripts/ship.sh "message" [NEW FILE...]`; the AUR only when the owner asks

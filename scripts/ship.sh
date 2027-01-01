@@ -3,6 +3,7 @@
 # locally, every time. In that order, and nothing after the first failure: no commit without every check, no install without the push.
 # Commits all changes to files git knows, plus the new files named. Without changes to commit it ships what is committed.
 #   --check: run every check and stop there.
+# Then the leftovers of finished work go to the trash (scripts/tidy.py).
 # It never touches the AUR: that is scripts/aur-publish.sh --owner-asked, only when the owner asked.
 # Logs: dist/ship/. The receipt .git/asscode-shipped names the last commit that went all the way; AssCode's finish check reads it.
 set -euo pipefail
@@ -54,10 +55,11 @@ run workspace scripts/ram-cargo.sh 'CARGO_TARGET_DIR=$T cargo test --locked --wo
 run tools tools "$B" &
 run usage-meter python3 -B -m unittest discover -s usage-meter/tests &
 run unreal-guard python3 -B -m unittest discover -s unreal-guard/tests &
-for t in kernel_policy gameplay_gates web_helper; do run $t timeout 300 python3 tests/$t.py & done
+for t in kernel_policy gameplay_gates web_helper gate5_budget; do run $t timeout 300 python3 tests/$t.py & done
 run supervisor timeout 300 python3 tests/supervisor.py --portable &
 run ship timeout 120 python3 tests/ship.py &
 run local_broker timeout 300 python3 tests/local_broker.py "$B" &
+run local_dispatch timeout 300 python3 tests/local_dispatch.py "$B" &
 run auto_continue timeout 300 python3 -I tests/auto_continue.py "$B" &
 run resume_kill timeout 300 python3 -I tests/resume_kill.py "$B" &
 wait
@@ -97,4 +99,6 @@ if [ "$installed" != "$version" ]; then
 else
   echo "No change to the program: $version stays installed."
 fi
-echo "$commit" > "$common/asscode-shipped"; rm -rf -- "$T"; echo "SHIPPED $commit"
+echo "$commit" > "$common/asscode-shipped"; rm -rf -- "$T"
+python3 scripts/tidy.py || echo "The leftovers in dist/ were not tidied."
+echo "SHIPPED $commit"

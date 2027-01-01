@@ -29,7 +29,6 @@ pub(super) fn build(desk: &Desk) -> Settings {
     sign_ins::web_search(desk, &settings_view);
     let hosted_login = asscode_providers::Config::load().is_ok_and(|config| !config.local_only);
     let sign_ins = sign_ins::claude(desk, &settings_view, hosted_login);
-    settings_view.append(&crate::github_ui::sign_in());
     sign_ins::codex(desk, &settings_view, hosted_login);
     ask(desk, &show);
     Settings { view: settings_view, sign_ins, show }
