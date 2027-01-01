@@ -92,7 +92,7 @@ pub(super) fn choose(
         button.connect_clicked(move |button| {
             button.set_sensitive(false);
             let result = chat::review::enqueue(&store, &r, provider, count.value_as_int() as u8).and_then(|(id, n)| {
-                let child = spawn_worker(&store, &id, n)?;
+                let child = sending::spawn_worker(&store, &id, n)?;
                 state.borrow_mut().workers.insert(id, child);
                 Ok(())
             });
