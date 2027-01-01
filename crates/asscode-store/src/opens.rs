@@ -2,12 +2,11 @@
 //! environment variables to it, so it cannot reach the owner's desktop session itself: it records the (already
 //! checked) folder here, the AssCode window opens it in the owner's file manager and writes the outcome back.
 //! `STORE/opens/<id>.json` while waiting, `<id>.done.json` with the outcome (read and removed by the tool).
+use crate::storage::{self, write_new};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
+    fs::{self},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -37,15 +36,6 @@ fn valid_id(id: &str) -> Result<()> {
         id.len() <= 40 && id.starts_with('o') && id[1..].bytes().all(|byte| byte.is_ascii_digit()),
         "bad request id"
     );
-    Ok(())
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temporary = path.with_extension("tmp");
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(temporary, path)?;
     Ok(())
 }
 
@@ -88,10 +78,7 @@ pub fn finish(store: &Path, id: &str, outcome: &Outcome) -> Result<()> {
 /// The outcome if there is one (the tool calls this while waiting).
 pub fn take_outcome(store: &Path, id: &str) -> Option<Outcome> {
     valid_id(id).ok()?;
-    let path = dir(store).join(format!("{id}.done.json"));
-    let outcome = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-    let _ = fs::remove_file(path);
-    Some(outcome)
+    storage::take(&dir(store).join(format!("{id}.done.json")))
 }
 
 /// The tool gave up waiting (no window): the request is withdrawn; an outcome that raced in is returned.

@@ -1,5 +1,6 @@
 //! The failure ledger: errors that tool calls really returned, counted across chats and jobs. AssCode's tool server
 //! writes it at the moment a call fails; models cannot write to it. `STORE/failures.json`, changed under a lock.
+use crate::storage::now;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,7 +9,6 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// Failures kept; the ones not seen for longest make room.
@@ -83,10 +83,6 @@ fn change<T>(store: &Path, edit: impl FnOnce(&mut Vec<Failure>) -> T) -> Result<
     out.sync_all()?;
     fs::rename(temporary, target)?;
     Ok(result)
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 /// The same error with other numbers, folders or temporary names is the same failure.

@@ -1,12 +1,11 @@
 //! Short messages a model shows or says to the owner (the `tell_owner` tool). Like `opens`: the tool server cannot
 //! reach the owner's desktop session, so it leaves the message here, and the AssCode window shows and speaks it and
 //! writes the outcome back. `STORE/announcements/<id>.json` while waiting, `<id>.done.json` with the outcome.
+use crate::storage::{self, now, write_new};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
+    fs::{self},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -40,19 +39,6 @@ fn dir(store: &Path) -> PathBuf {
 fn valid_id(id: &str) -> Result<()> {
     let digits = id.strip_prefix('a').unwrap_or_default();
     ensure!(!digits.is_empty() && id.len() <= 40 && digits.bytes().all(|byte| byte.is_ascii_digit()), "bad message id");
-    Ok(())
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temporary = path.with_extension("tmp");
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(temporary, path)?;
     Ok(())
 }
 
@@ -98,10 +84,7 @@ pub fn finish(store: &Path, id: &str, outcome: &Outcome) -> Result<()> {
 
 pub fn take_outcome(store: &Path, id: &str) -> Option<Outcome> {
     valid_id(id).ok()?;
-    let path = dir(store).join(format!("{id}.done.json"));
-    let outcome = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-    let _ = fs::remove_file(path);
-    Some(outcome)
+    storage::take(&dir(store).join(format!("{id}.done.json")))
 }
 
 /// The tool gives up. True when no window had taken the message, so nothing was shown.

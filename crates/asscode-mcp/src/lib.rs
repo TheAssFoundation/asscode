@@ -3923,6 +3923,7 @@ fn take_turn(path: &Path) -> std::io::Result<(fs::File, Option<String>)> {
 #[cfg(test)]
 mod search_timing {
     use super::*;
+    use crate::qualify::text as text_of;
 
     /// Times search_files and find_files on the folder in $ASSCODE_SCAN (manual check of a real folder).
     #[test]
@@ -3962,15 +3963,6 @@ mod search_timing {
         let started = std::time::Instant::now();
         let result = tools.find_files(Parameters(FindArgs { glob: "**/*.uproject".into(), offset: None })).unwrap();
         println!("FIND **/*.uproject: {:?}, {} paths", started.elapsed(), text_of(&result).lines().count());
-    }
-
-    fn text_of(result: &CallToolResult) -> String {
-        result
-            .content
-            .iter()
-            .filter_map(|block| block.as_text().map(|text| text.text.clone()))
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 }
 

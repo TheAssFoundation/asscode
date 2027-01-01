@@ -4,6 +4,7 @@
 //! `STORE/rule-changes/<id>.json` while waiting; the outcome in `<id>.done.json`.
 use crate::changes;
 use anyhow::{Context, Result, bail, ensure};
+use asscode_store::storage::write_new;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -42,15 +43,6 @@ fn dir(store: &Path) -> PathBuf {
 
 fn valid_id(id: &str) -> bool {
     id.len() <= 40 && id.starts_with('r') && id.len() > 1 && id[1..].bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temporary = path.with_extension("tmp");
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(temporary, path)?;
-    Ok(())
 }
 
 /// Record a proposed rule change; returns its id. `before` is the file's current contents (None: a new file).

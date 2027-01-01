@@ -12,6 +12,7 @@
 //! No result is ever invented: the report says what the files, the repository and the stores show, and nothing else.
 use crate::changes;
 use anyhow::{Context, Result};
+use asscode_store::storage::now;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -21,7 +22,6 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const FILE: &str = "calls.jsonl";
@@ -80,10 +80,6 @@ pub struct Place {
     pub workspace: PathBuf,
     pub store: PathBuf,
     pub scope: String,
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 /// Append one line. A line torn by an earlier crash (no newline at the end of the file) is closed first, so it

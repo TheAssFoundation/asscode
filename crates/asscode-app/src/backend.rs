@@ -4,13 +4,13 @@ use asscode_core::{
     queue::{Priority, Queue, Step, Task, TaskKind, TaskSpec},
     supervisor,
 };
+use asscode_store::storage::write_private;
 use asscode_store::{approvals::Approvals, handoffs::Handoffs, sessions};
 pub use automatic::LEVELS;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -289,7 +289,7 @@ impl Backend {
         let path = self.store.join("desktop-settings.json");
         let temporary = self.store.join("desktop-settings.json.new");
         let _ = fs::remove_file(&temporary);
-        private_file(&temporary, &serde_json::to_vec_pretty(&self.settings)?)?;
+        write_private(&temporary, &serde_json::to_vec_pretty(&self.settings)?)?;
         fs::rename(temporary, path)?;
         Ok(())
     }
@@ -607,7 +607,7 @@ impl Backend {
             format!("{prefix}{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos());
         let prompt_file = folder.join(format!("{key}.txt"));
         let result = (|| {
-            private_file(&prompt_file, prompt.as_bytes())?;
+            write_private(&prompt_file, prompt.as_bytes())?;
             let spec = TaskSpec {
                 key,
                 title: title.trim().to_owned(),
@@ -1103,13 +1103,6 @@ fn task_status(task: &Task) -> String {
         }
         None => status,
     }
-}
-
-fn private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 fn optional_store<T>(open: impl FnOnce() -> Result<T>) -> Result<Option<T>> {

@@ -23,6 +23,7 @@ use asscode_context::{
     Source,
     read::{Instructions, LoadedFile, Report},
 };
+use asscode_store::storage::write_private;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -1317,13 +1318,6 @@ fn floor_char_boundary(text: &str, limit: usize) -> usize {
         index -= 1;
     }
     index
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 /// Every run, not just the qualification: a built-in tool showing up means the CLI changed under us.

@@ -1,18 +1,49 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
+use serde::de::DeserializeOwned;
 use std::{
     fs::{self, DirBuilder, OpenOptions},
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
+}
+
+/// Write a file that only its one writer names (requests and outcomes, named by id): whoever reads the folder sees it
+/// whole or not at all. An older file of that name is replaced; a write that is still going on is an error.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temporary = path.with_extension("tmp");
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+/// Create a file only the owner can read; an existing one is an error.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Read an outcome and remove its file; None while there is none.
+pub(crate) fn take<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let outcome = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let _ = fs::remove_file(path);
+    Some(outcome)
+}
 
 /// Replace a file as a whole: the new contents go to a temporary file in the same folder, reach the disk, and are
 /// then renamed over the old file. A crash at any point leaves the old file or the new one, never a half-written
 /// one; a leftover `.NAME.*.new` means that write did not happen and is ignored by every reader.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let name = path.file_name().and_then(|name| name.to_str()).ok_or(ErrorKind::InvalidInput)?;
     let temporary = parent.join(format!(".{name}.{}.new", std::process::id()));

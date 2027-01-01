@@ -5,6 +5,7 @@ use crate::{
         PAGE_SETTINGS, PAGE_USAGE, Row, View, brief_prompt, is_task_page,
     },
     layout::Layout,
+    widgets::{edit_text, editor, entry, horizontal, label, margins, show_notice, vertical},
 };
 use anyhow::{Context, Result};
 use gtk::{gio, glib, graphene, prelude::*};
@@ -197,23 +198,6 @@ fn worker(mut backend: Backend, requests: Receiver<Request>, updates: Sender<Upd
     }
 }
 
-fn vertical(spacing: i32) -> gtk::Box {
-    gtk::Box::new(gtk::Orientation::Vertical, spacing)
-}
-
-/// A row that breaks onto more lines in a narrow window.
-fn horizontal(spacing: i32) -> gtk::Box {
-    crate::fit::row(spacing)
-}
-
-fn label(text: &str, class: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.add_css_class(class);
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    label
-}
-
 /// One plan limit as a round gauge. In the rail (`wide` false) the ring alone: its tooltip says whose it is, the share left
 /// and the reset time. On the Usage page those stand beside it.
 fn meter_row(meter: &asscode_providers::admission::Meter, wide: bool) -> gtk::Widget {
@@ -245,54 +229,6 @@ fn fill_meters(target: &gtk::Box, meters: &[asscode_providers::admission::Meter]
     for meter in meters {
         target.append(&meter_row(meter, wide));
     }
-}
-
-fn margins(widget: &impl IsA<gtk::Widget>, amount: i32) {
-    widget.set_margin_top(amount);
-    widget.set_margin_bottom(amount);
-    widget.set_margin_start(amount);
-    widget.set_margin_end(amount);
-}
-
-fn entry(hint: &str) -> gtk::Entry {
-    gtk::Entry::builder().hexpand(true).placeholder_text(hint).build()
-}
-
-fn editor(read_only: bool) -> (gtk::ScrolledWindow, gtk::TextView) {
-    let view = gtk::TextView::builder()
-        .editable(!read_only)
-        .monospace(true)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .left_margin(10)
-        .right_margin(10)
-        .top_margin(8)
-        .bottom_margin(8)
-        .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .hexpand(true)
-        .vexpand(true)
-        .child(&view)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_height(110)
-        .build();
-    (scroll, view)
-}
-
-fn edit_text(view: &gtk::TextView) -> String {
-    let buffer = view.buffer();
-    buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string()
-}
-
-pub(crate) fn show_notice(label: &gtk::Label, result: Result<String>) {
-    if result.is_err() {
-        label.add_css_class("error-notice");
-    } else {
-        label.remove_css_class("error-notice");
-    }
-    label.set_text(&match result {
-        Ok(text) => text,
-        Err(error) => format!("{error:#}"),
-    });
 }
 
 fn enqueue(send: &Sender<Request>, control: &RefCell<Controls>, notice: &gtk::Label, action: Action) {

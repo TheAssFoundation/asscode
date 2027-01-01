@@ -15,6 +15,7 @@ mod ring;
 mod sign_in;
 mod text_size;
 mod ui;
+mod widgets;
 
 use anyhow::{Context, Result, bail, ensure};
 use gtk::{gio, glib, prelude::*};

@@ -1,6 +1,6 @@
 //! The Failures page: errors that came up in several chat turns or jobs, worst first, as AssCode's tool server counted
 //! them (`asscode_store::failures`). The owner can call one fixed or have it ignored.
-use crate::memory_ui::{date, label};
+use crate::widgets::{date, label};
 use asscode_store::failures::{self, Failure};
 use gtk::{glib, prelude::*};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};

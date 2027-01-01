@@ -9,6 +9,7 @@
 //! production (`_mcp`) offers nothing else. Provider CLI checks are added to the same record by the CLI.
 use crate::JobConfig;
 use anyhow::{Context, Result, bail};
+use asscode_store::storage::now;
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -23,7 +24,6 @@ use std::{
     io::Read,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -129,10 +129,6 @@ pub fn qualified_tools_in(path: Option<&Path>, exe: &Path) -> Result<Vec<String>
 /// Tools qualified for the running binary.
 pub fn qualified_tools() -> Result<Vec<String>> {
     qualified_tools_for(&env::current_exe()?)
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 pub struct Fixture {
@@ -269,7 +265,7 @@ fn args(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-fn text(result: &CallToolResult) -> String {
+pub(crate) fn text(result: &CallToolResult) -> String {
     result
         .content
         .iter()

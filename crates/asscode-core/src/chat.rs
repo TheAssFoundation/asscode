@@ -11,6 +11,7 @@ use crate::finish;
 use anyhow::{Context, Result, bail, ensure};
 use asscode_mcp::updates;
 use asscode_providers::{Job, Provider, Session, Stop, ToolAccess};
+use asscode_store::storage::now;
 use attachment::Attachment;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,10 +54,6 @@ pub struct Message {
     pub time: u64,
     #[serde(default)]
     pub turn: Option<u32>,
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 fn root(store: &Path) -> PathBuf {

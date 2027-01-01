@@ -1,21 +1,12 @@
 //! The Folders page: the folders models may work in. Add folder… opens the normal folder picker; each folder can be
 //! made read-only or removed. That is all there is to it: no policy files, no typed paths.
 use crate::folders::{self, Places};
+use crate::widgets::label;
 use gtk::{gio, prelude::*};
 use std::{path::PathBuf, rc::Rc};
 
 /// Set once the list builder exists, so its own buttons can refill it.
 type Refill = Rc<std::cell::RefCell<Option<Rc<dyn Fn()>>>>;
-
-fn label(text: &str, class: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    if !class.is_empty() {
-        label.add_css_class(class);
-    }
-    label
-}
 
 /// `changed` is called with the managed policy after every change (None when no folders are left), so the rest of the
 /// app opens it.

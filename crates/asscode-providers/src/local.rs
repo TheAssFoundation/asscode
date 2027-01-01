@@ -1,6 +1,7 @@
 //! Ollama's transport and policy are independent. Model choice IDs survive queue and chat serialization.
-use crate::{Config, Stop, config, dispatch, http, write_private};
+use crate::{Config, Stop, config, dispatch, http};
 use anyhow::{Context, Result, ensure};
+use asscode_store::storage::write_private;
 use serde_json::{Value, json};
 use std::{
     fs,

@@ -1,5 +1,6 @@
 //! The Memory page: the notes models saved with the `remember` tool (and the owner's own), per workspace. Every
 //! later chat and job in that workspace gets them; here they can be read, edited, added and deleted.
+use crate::widgets::{date, label};
 use asscode_store::memory;
 use gtk::{glib, prelude::*};
 use std::{
@@ -7,24 +8,6 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
-
-pub(crate) fn label(text: &str, class: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    if !class.is_empty() {
-        label.add_css_class(class);
-    }
-    label
-}
-
-pub(crate) fn date(seconds: u64) -> String {
-    glib::DateTime::from_unix_local(seconds as i64)
-        .ok()
-        .and_then(|time| time.format("%b %e, %H:%M").ok())
-        .map(|text| text.to_string())
-        .unwrap_or_default()
-}
 
 /// Set once the note list builder exists, so its own buttons can refill it.
 type Refill = Rc<RefCell<Option<Rc<dyn Fn()>>>>;

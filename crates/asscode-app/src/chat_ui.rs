@@ -6,6 +6,7 @@ pub mod composer;
 mod markdown;
 mod reviewer;
 mod tool_tree;
+use crate::widgets::{date, label};
 use asscode_core::chat;
 use asscode_providers::{Provider, Status};
 use chat::attachment::Attachment;
@@ -285,30 +286,12 @@ pub struct ChatPage {
     pub composer: composer::Composer,
 }
 
-fn label(text: &str, class: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    if !class.is_empty() {
-        label.add_css_class(class);
-    }
-    label
-}
-
 fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude",
         Provider::OpenAi => "OpenAI",
         Provider::Ollama => "Ollama",
     }
-}
-
-fn date(seconds: u64) -> String {
-    glib::DateTime::from_unix_local(seconds as i64)
-        .ok()
-        .and_then(|time| time.format("%b %e, %H:%M").ok())
-        .map(|text| text.to_string())
-        .unwrap_or_default()
 }
 
 /// When a file last changed and how long it is; None while there is no such file.

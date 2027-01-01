@@ -1,7 +1,10 @@
 //! GitHub: the sign-in in Settings, and the GitHub page (read issues and pull requests, clone, push, open a pull
 //! request). The work is in `asscode_core::github`, off the window's thread. Models get none of this: the owner can
 //! start a job from an issue, and everything that changes GitHub is a button the owner presses after seeing what it does.
-use crate::ui::{colour_diff, show_notice};
+use crate::{
+    ui::colour_diff,
+    widgets::{label, show_notice},
+};
 use anyhow::{Context, Result};
 use asscode_core::github::{self, GitHub, Item, Local, Push};
 use gtk::{gio, glib, prelude::*};
@@ -10,14 +13,6 @@ use std::{
     path::PathBuf,
     rc::Rc,
 };
-
-fn label(text: &str, class: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    label.add_css_class(class);
-    label
-}
 
 fn named_button(text: &str, name: &str) -> gtk::Button {
     let button = gtk::Button::with_label(text);
