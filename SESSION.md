@@ -1,5 +1,12 @@
 # Session
 
+## 2027-01-01 EST: AC-61, plan ring tips open above (1.0.52-1)
+
+GTK cannot be told to put a tooltip above, so the rail's rings use `ring::tip_above` (a popover with the theme's tooltip
+look). Window test `ring_tips_open_above`; its enter event is sent by the test, the invisible display has no pointer.
+Next: install and look on the real desktop. The AUR pin (`_commit`, .SRCINFO) still names 1.0.51-1's commit: set it on
+release. Going back: asscode-1.0.51-1 in dist/.
+
 ## 2027-01-01 EST: AC-60, AssCode fits its tile (1.0.51-1)
 
 Rule from the owner: tiling is always on and decides the size; no rigid sizes. Use `fit::row` for a row of widgets,

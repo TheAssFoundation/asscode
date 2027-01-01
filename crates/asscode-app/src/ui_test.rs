@@ -2896,6 +2896,77 @@ fn every_page_fits_every_tile() {
     assert!(wrong.is_empty(), "{} pages do not fit:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// The plan rings stand at the bottom of the rail, often at the bottom edge of the screen: what each says opens above it.
+#[test]
+#[ignore = "isolated GTK display"]
+fn ring_tips_open_above() {
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("ring_tips_open_above") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    open(&app, store, None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    settle(1500);
+    let meters: Vec<asscode_providers::admission::Meter> = ["5 hours", "weekly", "Fable weekly"]
+        .into_iter()
+        .map(|window| asscode_providers::admission::Meter {
+            name: "Claude".into(),
+            window: window.into(),
+            remaining: Some(46.),
+            note: "resets in 2 h 10 min".into(),
+            ..Default::default()
+        })
+        .collect();
+    let rings = widget::<gtk::Box>(&root, "side-meters");
+    fill_meters(&rings, &meters, false);
+    settle(300);
+    let mut ring = rings.first_child();
+    let mut seen = 0;
+    while let Some(one) = ring {
+        assert_eq!(one.tooltip_text(), None, "GTK's own tooltip would open a second one, below");
+        let pointer = one
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(|found| found.ok()?.downcast::<gtk::EventControllerMotion>().ok())
+            .next()
+            .expect("the ring follows the pointer");
+        let tip = one.first_child().and_downcast::<gtk::Popover>().expect("the ring has a tip");
+        assert!(!tip.is_visible());
+        pointer.emit_by_name::<()>("enter", &[&5f64, &5f64]);
+        wait_for(|| tip.is_visible() && tip.height() > 0);
+        settle(300);
+        let popup = tip.surface().and_downcast::<gtk::gdk::Popup>().unwrap();
+        let top = one.compute_bounds(&win).unwrap().y() + win.surface_transform().1 as f32;
+        let (from, to) = (popup.position_y(), popup.position_y() + popup.height());
+        println!("TIP {seen}: {from}..{to}, ring from {top}, window {}", win.height());
+        if let Some(dir) = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from) {
+            wait_for(|| capture_view(&tip, &tip, &dir.join(format!("tip-{seen}.png"))).is_ok());
+        }
+        assert!(from >= 0 && to as f32 <= top, "the tip is not above its ring: {from}..{to}, ring from {top}");
+        pointer.emit_by_name::<()>("leave", &[]);
+        wait_for(|| !tip.is_visible());
+        seen += 1;
+        ring = one.next_sibling();
+    }
+    assert_eq!(seen, 3);
+    // New figures while a tip is open: the old ring goes, its tip with it.
+    fill_meters(&rings, &meters, false);
+    settle(700);
+    win.close();
+}
+
 #[test]
 #[ignore = "isolated GTK display"]
 fn window_fits_a_quarter_screen() {

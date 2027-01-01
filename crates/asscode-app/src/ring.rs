@@ -1,7 +1,12 @@
 //! A round gauge: the outline of a circle, drawn in the colour the working spinner has (the text colour), filled as far
 //! as there is something left.
-use gtk::{cairo, prelude::*};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use gtk::{cairo, glib, prelude::*};
+use std::{
+    cell::{Cell, RefCell},
+    f64::consts::{FRAC_PI_2, TAU},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 /// At or below this share left the ring is orange.
 const LOW: f64 = 15.;
@@ -38,4 +43,67 @@ pub fn ring(size: i32, left: Option<f64>, says: &str) -> gtk::DrawingArea {
         let _ = pen.stroke();
     });
     ring
+}
+
+thread_local!(static LAST_TIP: Cell<Option<Instant>> = const { Cell::new(None) });
+
+/// A tooltip that opens above its ring. GTK puts its own tooltips below and leaves it to the desktop to turn them over,
+/// which cuts them off at the bottom edge of the screen. This one is a popover that the theme draws as a tooltip, with
+/// GTK's own waiting times: half a second, and next to none when going on from one ring to the next.
+pub fn tip_above(ring: &gtk::DrawingArea, says: &str) {
+    let text = gtk::Label::builder().label(says).wrap(true).max_width_chars(50).build();
+    let tip = glib::Object::builder::<gtk::Popover>()
+        .property("css-name", "tooltip")
+        .property("position", gtk::PositionType::Top)
+        .property("has-arrow", false)
+        .property("autohide", false)
+        .property("can-focus", false)
+        .property("can-target", false)
+        .property("child", &text)
+        .build();
+    tip.set_offset(0, -4);
+    tip.set_parent(ring);
+
+    let waiting: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let hide = {
+        let (tip, waiting) = (tip.downgrade(), Rc::clone(&waiting));
+        move || {
+            if let Some(timer) = waiting.take() {
+                timer.remove();
+            }
+            if let Some(tip) = tip.upgrade().filter(|tip| tip.is_visible()) {
+                tip.popdown();
+                LAST_TIP.set(Some(Instant::now()));
+            }
+        }
+    };
+    let pointer = gtk::EventControllerMotion::new();
+    let (shown, again) = (tip.downgrade(), hide.clone());
+    pointer.connect_enter(move |_, _, _| {
+        again();
+        let going_on = LAST_TIP.get().is_some_and(|last| last.elapsed() < Duration::from_millis(500));
+        let (tip, done) = (shown.clone(), Rc::clone(&waiting));
+        let timer = glib::timeout_add_local_once(Duration::from_millis(if going_on { 60 } else { 500 }), move || {
+            done.take();
+            if let Some(tip) = tip.upgrade() {
+                tip.popup();
+            }
+        });
+        waiting.replace(Some(timer));
+    });
+    let left = hide.clone();
+    pointer.connect_leave(move |_| left());
+    ring.add_controller(pointer);
+    let press = gtk::EventControllerLegacy::new();
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pressed = hide.clone();
+    press.connect_event(move |_, event| {
+        if event.event_type() == gtk::gdk::EventType::ButtonPress {
+            pressed();
+        }
+        glib::Propagation::Proceed
+    });
+    ring.add_controller(press);
+    ring.connect_unmap(move |_| hide());
+    ring.connect_destroy(move |_| tip.unparent());
 }

@@ -222,7 +222,7 @@ fn meter_row(meter: &asscode_providers::admission::Meter, wide: bool) -> gtk::Wi
     let says = [name.as_str(), &left, &meter.note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
     if !wide {
         let ring = crate::ring::ring(24, meter.remaining, &says);
-        ring.set_tooltip_text(Some(&says));
+        crate::ring::tip_above(&ring, &says);
         return ring.upcast();
     }
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
