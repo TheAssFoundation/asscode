@@ -2,11 +2,17 @@
 //! BACKLOG.md. Open items this chat names send the model back to work, at most [`MAX_SENDS`] times in a row; then the
 //! owner is asked. A project without a BACKLOG.md finishes as before.
 //!
+//! The shipping check (the owner's rule of 1 January 2027): after the tests pass, commit, push and install locally, every
+//! time. A chat whose changes to a project with [`SHIP`] are not in that script's receipt is sent back the same way.
+//!
 //! How an item is tied to a chat: the chat's own messages (the owner's and the model's) name its id, such as AC-31.
 //! Items that only other chats name do not hold this chat up. A row whose cell count differs from its header is
 //! skipped (its status cannot be read safely), so it never holds a chat up either.
 
-use crate::chat::{self, Chat};
+use crate::{
+    chat::{self, Chat},
+    isolation::git,
+};
 use anyhow::Result;
 use asscode_policy::profile::Profile;
 use asscode_store::questions::{self, Ask, Choice};
@@ -19,6 +25,10 @@ use std::{
 pub const MAX_SENDS: u32 = 3;
 /// File in the chat's folder: how many times the chat has been sent back since the owner last wrote.
 pub const SENDS: &str = "finish-checks";
+/// The script that tests, commits, pushes and installs a project. A project that has it is finished only once shipped.
+pub const SHIP: &str = "scripts/ship.sh";
+/// The script's receipt in the repository's .git folder: the last commit that went all the way.
+pub const SHIPPED: &str = "asscode-shipped";
 /// The statuses that count as still open (the owner's rule: unverified work stays outstanding).
 const OPEN: [&str; 4] = ["Pending", "In Progress", "Blocked", "Implemented but Unverified"];
 
@@ -149,6 +159,54 @@ fn backlog(policy: &Path) -> Option<(PathBuf, String)> {
     })
 }
 
+/// What this chat changed in a project with [`SHIP`] and has not shipped: the project and what is missing. Only the chat's
+/// own files count, as its file tools recorded them; ignored files and other chats' work never hold it up.
+fn unshipped(store: &Path, id: &str, policy: &Path) -> Option<(PathBuf, &'static str)> {
+    let (profile, _) = Profile::load(policy).ok()?;
+    let mut changed: Vec<PathBuf> = chat::turns(store, id)
+        .iter()
+        .flat_map(|(_, turn)| asscode_mcp::changes::changes(&turn.join("undo")).unwrap_or_default())
+        .filter(|change| !change.undone)
+        .map(|change| profile.workspace.join(change.checkpoint.path))
+        .collect();
+    changed.sort();
+    changed.dedup();
+    profile.folders.iter().find_map(|folder| {
+        if !folder.join(SHIP).is_file() {
+            return None;
+        }
+        let inside = changed.iter().filter_map(|path| path.strip_prefix(folder).ok()?.to_str());
+        let files: Vec<&str> =
+            inside.filter(|path| git(folder, &["check-ignore", "-q", "--", path]).is_err()).collect();
+        if files.is_empty() {
+            return None;
+        }
+        let about = |args: &[&'static str]| git(folder, &[args, &["--"], &files].concat());
+        // A repository that cannot be read is not called shipped.
+        if about(&["status", "--porcelain", "--untracked-files=all"]).map_or(true, |changes| !changes.is_empty()) {
+            return Some((folder.clone(), "changes of this chat are not committed"));
+        }
+        let receipt = git(folder, &["rev-parse", "--git-common-dir"])
+            .and_then(|dir| Ok(fs::read_to_string(folder.join(dir).join(SHIPPED))?))
+            .unwrap_or_default();
+        let shipped = about(&["log", "-1", "--format=%H"]).is_ok_and(|last| {
+            last.is_empty() || git(folder, &["merge-base", "--is-ancestor", &last, receipt.trim()]).is_ok()
+        });
+        (!shipped).then(|| (folder.clone(), "changes of this chat are committed but not pushed and installed"))
+    })
+}
+
+fn ship_prompt(project: &Path, missing: &str) -> String {
+    format!(
+        "[AssCode, finish check] You said this chat is finished, but {missing} ({}).\n\nThe owner's rule: after the tests \
+         pass, commit, push to GitHub and install locally, every time. Run {SHIP} \"commit message\" there with a \
+         desktop command in the background: it does all of it in that order and stops at the first failure. If a check \
+         fails, fix the cause; never skip a check. The install opens a password window for the owner. Do not touch the \
+         AUR unless the owner asked for it. Then report what was shipped.",
+        project.display()
+    )
+}
+
 fn sent_so_far(path: &Path) -> u32 {
     fs::read_to_string(path).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
 }
@@ -163,6 +221,17 @@ pub fn check(store: &Path, id: &str, chat: &Chat) -> Result<Option<String>> {
     let text = found.as_ref().map(|(_, text)| text.as_str());
     match decide(text, &transcript.join("\n"), sent) {
         Decision::Finish => {
+            if let Some((project, missing)) = chat.policy.as_deref().and_then(|policy| unshipped(store, id, policy)) {
+                if sent < MAX_SENDS {
+                    asscode_store::storage::write_atomic(&path, (sent + 1).to_string().as_bytes())?;
+                    return Ok(Some(ship_prompt(&project, missing)));
+                }
+                chat::note(
+                    store,
+                    id,
+                    &format!("Finish check: not shipped after {MAX_SENDS} tries, {missing} ({}).", project.display()),
+                )?;
+            }
             let _ = fs::remove_file(&path);
             Ok(None)
         }
@@ -256,6 +325,60 @@ mod tests {
         }
         assert!(matches!(decide(Some(TABLE), "AC-1", MAX_SENDS - 1), Decision::Send(_)));
         assert!(matches!(decide(Some(TABLE), "AC-1", MAX_SENDS), Decision::Ask(items) if items.len() == 1));
+    }
+
+    /// The owner's rule of 1 January 2027: work on a project with scripts/ship.sh is finished only when it is shipped.
+    #[test]
+    fn a_chat_that_changed_a_shipping_project_is_sent_back_until_it_is_shipped() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (store, project) = (tmp.path().join("store"), tmp.path().join("project"));
+        fs::create_dir_all(project.join("scripts"))?;
+        fs::write(project.join("code.rs"), "old\n")?;
+        fs::write(project.join(".gitignore"), "dist/\n")?;
+        let git = |args: &[&str]| crate::isolation::git(&project, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        let policy = tmp.path().join("policy.toml");
+        fs::write(&policy, format!("version = 1\nfolders = [{:?}]\n", project.display().to_string()))?;
+        let chat = chat::create(&store, asscode_providers::Provider::Claude, None, Some(policy))?;
+        chat::send(&store, &chat.id, "improve the code")?;
+        let undo = chat::dir(&store, &chat.id)?.join("turns/1/undo");
+        fs::create_dir_all(&undo)?;
+        let change = |path: &str, text: &str| {
+            fs::create_dir_all(project.join(path).parent().unwrap()).unwrap();
+            fs::write(project.join(path), text).unwrap();
+            asscode_mcp::changes::record(&undo, Path::new(path), None, text.as_bytes()).unwrap();
+        };
+        let asked = || check(&store, &chat.id, &chat).unwrap();
+        // A project without the script finishes as before.
+        change("code.rs", "new\n");
+        assert_eq!(asked(), None);
+        // With it, the chat is sent back while its change is not committed.
+        fs::write(project.join("scripts/ship.sh"), "#!/bin/bash\n")?;
+        git(&["add", "scripts"]);
+        git(&["commit", "-qm", "ship script"]);
+        let text = asked().expect("sent back");
+        assert!(text.contains("scripts/ship.sh") && text.contains("not committed") && text.contains("AUR"), "{text}");
+        // Committed is not enough: pushed and installed is what the script's receipt says.
+        git(&["commit", "-qam", "new code"]);
+        assert!(asked().expect("sent back").contains("not pushed and installed"));
+        fs::write(project.join(".git").join(SHIPPED), git(&["rev-parse", "HEAD"]))?;
+        assert_eq!(asked(), None);
+        // Another chat's later, unshipped work and this chat's ignored files do not hold it up.
+        fs::write(project.join("other.rs"), "x")?;
+        git(&["add", "other.rs"]);
+        git(&["commit", "-qm", "somebody else"]);
+        change("dist/page.html", "x");
+        assert_eq!(asked(), None);
+        // Sent back at most three times, then the owner is asked.
+        change("code.rs", "newer\n");
+        for _ in 0..MAX_SENDS {
+            assert!(asked().is_some());
+        }
+        assert_eq!(asked(), None);
+        assert!(chat::messages(&store, &chat.id).iter().any(|m| m.text.contains("not shipped")));
+        Ok(())
     }
 
     /// A real chat in a real store, with a policy file that names a project folder holding a BACKLOG.md.

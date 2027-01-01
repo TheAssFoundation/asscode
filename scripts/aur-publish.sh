@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# With --check, verify without loading AUR credentials or uploading. With no arguments, publish.
+# With --check, verify without loading AUR credentials or uploading.
+# The owner's rule (1 January 2027): the AUR is not touched unless they ask for it. --owner-asked says they did, and publishes.
 set -euo pipefail
 case "$*" in
-    ''|--check) ;;
-    *) echo 'usage: aur-publish.sh [--check]' >&2; exit 2 ;;
+    --owner-asked|--check) ;;
+    *) echo 'usage: aur-publish.sh --check | --owner-asked (only when the owner asked for an AUR upload)' >&2; exit 2 ;;
 esac
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 work="$(mktemp -d)"
@@ -30,7 +31,7 @@ source_version=$(tar -xOzf "$file" "asscode-$commit/Cargo.toml" | sed -n 's/^ver
 [[ -n "$version" && -n "$revision" && "$source_version" == "$version-$revision" ]] || {
     echo "Archive version $source_version differs from recipe $version-$revision" >&2; exit 1;
 }
-if (( $# )); then
+if [[ $1 == --check ]]; then
     echo "Verified AssCode $version-$revision source at $commit. No upload."
     exit 0
 fi

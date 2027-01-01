@@ -45,7 +45,7 @@ pub fn undo_task(store: &Path, key: &str) -> Result<asscode_mcp::changes::UndoRe
     Ok(report)
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("/usr/bin/git")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")

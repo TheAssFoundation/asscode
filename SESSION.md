@@ -1,5 +1,12 @@
 # Session
 
+## 2027-01-01 EST: AC-64, test, commit, push, install (1.0.55-1)
+
+Standing rule: every finished change goes through `scripts/ship.sh "message" [NEW FILE...]`; the AUR only when the owner asks
+(`--owner-asked`). Its own test is `tests/ship.py`. `dist/headless` links to the invisible display the window tests need.
+Next: the owner's other requests of 1 January (cleanup after a push, GitHub page out of the app, the crab, a calendar
+reminder to test continuing by itself). Going back: asscode-1.0.54-1 in dist/.
+
 ## 2027-01-01 EST: AC-63, the first refactor (1.0.54-1)
 
 Moves only. Where things are now: one file per page under `crates/asscode-app/src/ui/`, the chat page by part under

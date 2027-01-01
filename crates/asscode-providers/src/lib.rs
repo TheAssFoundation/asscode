@@ -1150,6 +1150,16 @@ fn instruction_set(global: Option<PathBuf>, tools: Option<&ToolAccess>, sources:
             given.text.push_str("\nRead project documentation first. Only foreground Bash is available. No network shell or desktop access. Never print secrets.");
             return given;
         }
+        for root in roots.iter().filter(|root| workspace.join(root).join("scripts/ship.sh").is_file()) {
+            given.text.push_str(&format!(
+                "\n\n# Finishing work in {}\nThe owner's standing rule: after the tests pass, commit, push to GitHub and \
+                 install locally, every time, without asking. scripts/ship.sh \"commit message\" does all of it in that \
+                 order and stops at the first failure; run it from that folder with a desktop command in the background. \
+                 Never skip a check. Never touch the AUR unless the owner asks for it in this conversation. AssCode sends \
+                 a chat back that says it is finished while its changes are not shipped.",
+                workspace.join(root).display()
+            ));
+        }
         let failures = asscode_store::failures::as_instructions(&access.store, workspace);
         if !failures.is_empty() {
             given.text.push_str(&format!("\n\n{failures}"));
@@ -2084,6 +2094,13 @@ mod launch_tests {
         )
         .unwrap();
         assert!(instructions_from(None, Some(&access)).text.contains("SESSION.md"));
+        // The owner's rule about shipping is given for a project that has the script, and only then.
+        assert!(!instructions_from(None, Some(&access)).text.contains("# Finishing work in"));
+        fs::create_dir_all(ws.join("scripts")).unwrap();
+        fs::write(ws.join("scripts/ship.sh"), "").unwrap();
+        let ships = instructions_from(None, Some(&access)).text;
+        assert!(ships.contains("commit, push to GitHub and install locally, every time"));
+        assert!(ships.contains("Never touch the AUR unless the owner asks"));
         let bare = instructions_from(Some(root.join("global.md")), None).text;
         assert!(
             bare.contains("Always answer in English.") && !bare.contains("Run make test."),

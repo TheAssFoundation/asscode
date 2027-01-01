@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Run on the maintainer's Arch machine, after building and testing the reviewed AUR pin.
+# Run on the maintainer's Arch machine, after building and testing the reviewed AUR pin. It uploads to the AUR, so only when
+# the owner asked for that: finish-release.sh COMMIT --owner-asked. Everyday work goes through scripts/ship.sh.
 set -euo pipefail
 die() { printf 'Stopped. %s\n' "$*" >&2; exit 1; }
 cd -- "$(dirname -- "$0")/.."
 repo=TheAssFoundation/asscode
 head=$(git rev-parse HEAD)
-[[ $# == 1 && "$1" == "$head" ]] || die "Pass the full approved packaging commit. Here it is $head."
+[[ $# == 2 && "$1" == "$head" && "$2" == --owner-asked ]] ||
+    die "Pass the full approved packaging commit, here $head, and --owner-asked when the owner asked for an AUR upload."
 [[ -z $(git status --porcelain) ]] || die 'Use a clean checkout.'
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'Unexpected workspace version.'
@@ -64,4 +66,4 @@ gh release download "$tag" --repo "$repo" --dir "$out" -p "$asset" -p "$asset.sh
         --source-ref "refs/tags/$tag" --source-digest "$head"
 )
 current
-scripts/aur-publish.sh
+scripts/aur-publish.sh --owner-asked

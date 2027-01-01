@@ -91,6 +91,8 @@ asscode/
 │   ├── install.sh             # Per-user install, update and uninstall
 │   └── tests/test_unreal_run.py # Made-up process table plus real processes under a test-only program name
 ├── scripts/                   # Per-user CLI, GTK launcher and web search (SearXNG) installers; e2e-job.sh (a real job end to end, claude|openai|ollama); package-tarball.sh (release tarball); aur-publish.sh (push packaging/aur to the AUR)
+│   ├── ship.sh                # The everyday way: every check, then commit, push and install; never the AUR
+│   ├── window-tests.sh        # The window tests, each on its own invisible display
 │   ├── finish-release.sh      # Verify the reviewed release, tag it, check GitHub provenance and publish the AUR recipe
 │   └── check-shared-context.sh # Owner-side check of the shared context rules and CLIs, apart from the installed AssCode
 └── tests/                     # Kernel, gameplay contracts, red team, recovery, sessions, web helper
@@ -142,4 +144,6 @@ asscode/
 - dist/bundled-decisions/: window pictures, logs and test script of 1.0.40-1; local, not in git
 - dist/long-chat/: evidence of 1.0.39-1 (review.html, test.sh for window tests on an invisible display, build.sh, install.sh, undo.sh, logs, pictures, clip); local, not in git
 - dist/root-folders/: logs and install script of 1.0.35-1; local, not in git
+- tests/ship.py: scripts/ship.sh in a made-up project: a failing check stops everything, the AUR is never contacted
+- packaging/release-notes/v1.0.55-1.md  # 1.0.55: finished means tested, pushed and installed
 - packaging/release-notes/v1.0.54-1.md  # 1.0.54: the first refactor, nothing changes in use
