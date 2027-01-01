@@ -1,6 +1,6 @@
 # Maintainer: TheAssFoundation <https://github.com/TheAssFoundation>
 pkgname=asscode
-pkgver=1.0.56
+pkgver=1.0.57
 pkgrel=1
 pkgdesc="Coding-agent workspace for Claude, Codex and Ollama with sandboxed tools and optional desktop commands"
 arch=('x86_64')
@@ -63,6 +63,8 @@ package() {
     cp -r usage-meter/package "$pkgdir/usr/share/plasma/plasmoids/local.usagemeter"
     chmod -R u=rwX,go=rX "$pkgdir/usr/share/plasma/plasmoids/local.usagemeter"
     install -Dm644 packaging/mesmer-meter.service "$pkgdir/usr/lib/systemd/user/mesmer-meter.service"
+    # Off until the user switches it on: systemctl --user enable --now asscode-build-tidy.timer
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" packaging/asscode-build-tidy.service packaging/asscode-build-tidy.timer
     install -Dm644 README.md "$pkgdir/usr/share/doc/asscode/README.md"
     cp -r docs "$pkgdir/usr/share/doc/asscode/docs"
     install -Dm644 usage-meter/README.md "$pkgdir/usr/share/doc/asscode/usage-meter/README.md"

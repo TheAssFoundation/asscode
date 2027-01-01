@@ -266,6 +266,10 @@ limitations and diffs. Scripts are blocked. **Open videos** is available for
 formats the browser cannot play. The CLI is `asscode evidence STORE JOB|CHAT`. When a chat
 saves a newer page, its older ones go to the desktop's trash, unless a waiting review was made from one.
 `asscode evidence-tidy STORE` lists the old pages of every chat; with `--trash` it moves them there.
+
+`asscode build-tidy ~/Documents ~/projects` lists old Rust build folders; with `--delete` it deletes those nobody used for two
+weeks (three days on a drive with less than 15 % free). Folders in use stay, and source is never touched. To have it done once
+a day: `systemctl --user enable --now asscode-build-tidy.timer`.
 **Continue in chat** on a finished job opens a chat that knows the job's
 request and answer. The CLIs never load their own global files
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`); AssCode reads them only when you

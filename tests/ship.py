@@ -132,6 +132,11 @@ def main():
         package = "asscode-{}-x86_64.pkg.tar.zst".format
         assert gone == {"finished", "never-named", package("1.0.0-1"), package("1.0.0-1") + ".commit", package("1.0.2-1"), package("1.0.2-1") + ".commit"}, gone
         assert w.dist() == before - gone | {"ship"}, w.dist()
+        # A folder with a file kept in git stays, whatever its age.
+        (w.repo / "dist/evidence").mkdir(); w.put("dist/evidence/page", "x"); w.git("add", "-f", "dist/evidence"); w.git("commit", "-qm", "evidence"); w.git("push", "-q", "origin", "HEAD:main")
+        for path in (w.repo / "dist/evidence/page", w.repo / "dist/evidence"): os.utime(path, (1, 1))
+        w.git("fetch", "-q"); done = subprocess.run([sys.executable, "scripts/tidy.py"], cwd=w.repo, env=w.env(), capture_output=True, text=True)
+        assert done.returncode == 0 and "evidence" in w.dist(), ("tidied a file kept in git", done)
         # A commit that is not on GitHub: nothing is tidied.
         (w.repo / "dist/late").mkdir(); os.utime(w.repo / "dist/late", (1, 1)); w.git("commit", "-q", "--allow-empty", "-m", "here only")
         done = subprocess.run([sys.executable, "scripts/tidy.py"], cwd=w.repo, env=w.env(), capture_output=True, text=True)

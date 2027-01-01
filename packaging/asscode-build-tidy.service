@@ -1,0 +1,11 @@
+[Unit]
+Description=Delete Rust build folders nobody used for two weeks
+Documentation=https://github.com/TheAssFoundation/asscode
+# Three days on a drive with less than 15 % free. What is running, being built, started from or kept in git stays.
+# What it did: journalctl --user -u asscode-build-tidy
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/asscode build-tidy --delete %h/Documents %h/projects
+Nice=19
+IOSchedulingClass=idle

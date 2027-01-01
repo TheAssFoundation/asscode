@@ -40,6 +40,7 @@ asscode/
 │   │   ├── src/chat/attachment.rs # Validate and snapshot owner-selected text and images
 │   │   ├── src/chat/title.rs  # Renews a chat's title as its topic changes
 │   │   ├── src/chat/review.rs # Private evidence references, branch records and review dispatch
+│   │   ├── src/build_tidy.rs # Old Rust build folders: found, kept or deleted (asscode build-tidy)
 │   │   ├── src/resume.rs      # Build retry context from earlier attempts, plan, decisions and corrections
 │   │   ├── src/supervisor.rs  # Worker lifecycle, activity sampling, idle pause and hard deadlines
 │   │   ├── src/queue.rs       # Durable states, receipts, owner feedback, resume and revision requeue
@@ -67,7 +68,7 @@ asscode/
 │   ├── screenshots/attachments.png # Chat file selection and picture thumbnail
 │   ├── screenshots/decision.png # Opaque decision panel
 │   └── screenshots/native-gtk.png # GTK desktop preview
-├── packaging/                 # aur/ (PKGBUILD, meter setup), launcher .desktop, mesmer-meter.service, tarball install.sh
+├── packaging/                 # aur/ (PKGBUILD, meter setup), launcher .desktop, mesmer-meter.service, asscode-build-tidy.{service,timer}, tarball install.sh
 │   ├── release-notes/v1.0.8-1.md # GitHub release notes for the unified version number
 │   ├── release-notes/v1.0.9-1.md # Settings-only desktop access, RAM builds and opt-in KVM
 │   ├── release-notes/v1.0.10-1.md # Claude usage reporting and job restrictions

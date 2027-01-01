@@ -1,3 +1,4 @@
+pub mod build_tidy;
 pub mod chat;
 pub use asscode_mcp::checks;
 pub mod continuation;

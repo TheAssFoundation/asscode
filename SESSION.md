@@ -1,5 +1,10 @@
 # Session
 
+## 2027-01-01 EST: AC-66, old build folders (1.0.57-1)
+
+`asscode build-tidy` finds build folders by cargo's own marks and says for each why it stays. The daily timer is off in the
+package and on for the owner. The home drive is mounted noatime, so age means the last write. Going back: asscode-1.0.56-1 in dist/.
+
 ## 2027-01-01 EST: AC-65, tidying, the crab, no GitHub page (1.0.56-1)
 
 `ship.sh` ends with `scripts/tidy.py` (`--dry` lists). A folder in dist/ stays while an open BACKLOG row or an unfinished

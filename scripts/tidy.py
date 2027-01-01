@@ -5,7 +5,7 @@ ship.sh runs it after a push and install. It clears only dist/, which git ignore
   - packages and their notes, except the newest two (the one before is the way back);
   - folders of finished work: pictures, logs and trial output.
 A folder stays while a BACKLOG.md row that is still open names it, while an unfinished handoff names it as evidence, while
-something in it changed in the last day, or when it is a tool (KEEP). Everything goes to the desktop's trash, the owner's
+something in it changed in the last day, when git keeps a file of it, or when it is a tool (KEEP). Everything goes to the desktop's trash, the owner's
 backup; this never empties the trash and never deletes for good. Nothing goes while HEAD is not on GitHub's main.
 """
 import json, os, pathlib, re, subprocess, sys, time
@@ -38,7 +38,8 @@ def in_use():
 def leftovers():
     version = lambda path: [int(n) for n in re.findall(r"\d+", path.name.split("-x86_64")[0])]
     packages = sorted(DIST.glob("asscode-*-x86_64.pkg.tar.zst"), key=version)
-    used = in_use() | KEEP
+    tracked = subprocess.run(["git", "-C", REPO, "ls-files", "dist"], capture_output=True, text=True, check=True).stdout
+    used = in_use() | KEEP | {line.split("/")[1] for line in tracked.splitlines()}
     old = [package for package in packages[:-2] if package.name not in used]
     found = [file for package in old for file in (package, package.with_name(package.name + ".commit")) if file.exists()]
     for folder in sorted(DIST.iterdir()):

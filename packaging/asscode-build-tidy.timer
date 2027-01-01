@@ -1,0 +1,11 @@
+# Off until you want it: systemctl --user enable --now asscode-build-tidy.timer
+[Unit]
+Description=Once a day: delete old Rust build folders
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

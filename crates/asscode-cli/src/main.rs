@@ -50,6 +50,7 @@ fn run() -> Result<()> {
   asscode changes STORE TASK                       # the files a task's model changed, as diffs
   asscode evidence STORE TASK|CHAT                 # a self-contained HTML evidence page for a job or chat
   asscode evidence-tidy STORE [--trash]            # old evidence pages no chat can use; --trash moves them to the trash
+  asscode build-tidy [--delete] FOLDER...          # old Rust build folders below FOLDER; --delete deletes them for good
   asscode context STORE                            # what each shared app's folder holds, and what is on
   asscode context STORE <on|off> SOURCE            # share an app's context with new sessions, or stop
   asscode context STORE search PHRASE              # search the shared apps' past sessions
@@ -125,6 +126,31 @@ fn run() -> Result<()> {
                 .sum();
             let trashed = if flag.is_empty() { 0 } else { asscode_core::chat::review::trash(&pages) };
             json!({"outdated": pages.len(), "bytes": bytes, "trashed": trashed, "pages": pages})
+        }
+        // Build folders nobody used for two weeks (three days on a nearly full drive). Without --delete it only lists them.
+        [action, rest @ ..] if action == "build-tidy" && !rest.is_empty() => {
+            use asscode_core::build_tidy;
+            let delete = rest[0] == "--delete";
+            let roots: Vec<std::path::PathBuf> =
+                rest[usize::from(delete)..].iter().map(std::path::PathBuf::from).collect();
+            anyhow::ensure!(
+                !roots.is_empty() && roots.iter().all(|root| root.is_absolute()),
+                "usage: asscode build-tidy [--delete] FOLDER... (full paths)"
+            );
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+            let days = |path: &Path| build_tidy::room(path).map_or(14, |(free, total)| build_tidy::days(free, total));
+            let found = build_tidy::scan(&roots, &home, std::time::SystemTime::now(), days);
+            let (mut deleted, mut freed, mut failed) = (Vec::new(), 0, Vec::new());
+            for old in found.iter().filter(|found| delete && found.kept.is_none()) {
+                match std::fs::remove_dir_all(&old.path) {
+                    Ok(()) => {
+                        deleted.push(&old.path);
+                        freed += old.bytes;
+                    }
+                    Err(error) => failed.push(format!("{}: {error}", old.path.display())),
+                }
+            }
+            json!({"found": found, "deleted": deleted, "freed": freed, "failed": failed})
         }
         [action, store] if action == "context" => {
             let sources = asscode_context::sources(Path::new(store));

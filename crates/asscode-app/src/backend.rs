@@ -1295,8 +1295,10 @@ mod tests {
         let mut backend = Backend::open(store.clone()).unwrap();
         backend.autostart_enabled = true;
         // The test binary has no --supervise mode; use the CLI's supervisor through the same lock protocol.
-        let cli = env!("CARGO_MANIFEST_DIR").replace("asscode-app", "../target/debug/asscode");
-        let cli = Path::new(&cli).canonicalize().expect("build the CLI first: cargo build");
+        // The one built together with this test, wherever the build folder is: an older one would prove nothing.
+        let test = std::env::current_exe().unwrap();
+        let cli = test.ancestors().map(|folder| folder.join("asscode")).find(|file| file.is_file());
+        let cli = cli.expect("build the CLI first: cargo build --workspace");
         backend.service = Some(Command::new(cli).arg("serve").arg(&backend.store).spawn().unwrap());
         backend.starting = true;
         // Whatever happens below, never leave this supervisor behind.
