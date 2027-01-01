@@ -466,14 +466,11 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     content.append(&summary);
     let notice = label("Ready.", "muted");
     notice.set_widget_name("notice");
-    let store_path = label(&format!("Local store: {}", store.display()), "muted");
-    store_path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
 
     // Each page sizes itself: a window narrower than the widest page still fits the visible one.
     let stack = gtk::Stack::builder().hexpand(true).vexpand(true).hhomogeneous(false).build();
     content.append(&stack);
     content.append(&notice);
-    content.append(&store_path);
 
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
     list.set_widget_name("records");
@@ -1041,6 +1038,27 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             }
             show_notice(&notice, asscode_store::settings::save(&store, &current).map(|()| "Settings saved.".into()));
         });
+    }
+    {
+        let row = horizontal(10);
+        row.append(&gtk::Label::new(Some("Where AssCode keeps its data")));
+        let path = label(&store.display().to_string(), "muted");
+        path.set_widget_name("store-path");
+        path.set_selectable(true);
+        path.set_hexpand(true);
+        let copy = gtk::Button::with_label("Copy");
+        copy.set_widget_name("copy-store-path");
+        copy.set_tooltip_text(Some("Copy this path"));
+        let text = path.text();
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&text);
+            button.set_label("Copied");
+            let again = button.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1500), move || again.set_label("Copy"));
+        });
+        row.append(&path);
+        row.append(&copy);
+        settings_view.append(&row);
     }
     // A folder on a drive for what must outlive a restart: /scratch in every sandbox.
     settings_view.append(&label("Scratch folder on a drive", "detail-title"));
@@ -2207,7 +2225,7 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
     win.set_child(Some(&shell));
     // What changes with the size of the tile. The limits grow with the text size.
     {
-        let (content, side, summary, store_path) = (content.clone(), side.clone(), summary.clone(), store_path.clone());
+        let (content, side, summary) = (content.clone(), side.clone(), summary.clone());
         let splits: Vec<_> = github_split.into_iter().chain([work.clone()]).collect();
         let (layout, rail_rings) = (Rc::clone(&layout), side_meters.clone());
         crate::fit::follow(&win, move |width, height| {
@@ -2222,7 +2240,6 @@ pub fn open(app: &gtk::Application, store: PathBuf, preview: Option<PathBuf>) ->
             side.set_margin_bottom(if short { 2 } else { 6 });
             rail_rings.set_spacing(if short { 2 } else { 6 });
             rail_rings.set_margin_top(if short { 2 } else { 6 });
-            store_path.set_visible(!short);
             summary.set_visible(!short);
         });
     }

@@ -400,7 +400,13 @@ fn window_start(talk: &[Block]) -> usize {
         message -= 1;
         size += weight(&talk[message]);
     }
-    if talk.get(message).is_none_or(speaks) { message } else { start }
+    match talk.get(message) {
+        Some(block) if !speaks(block) => {
+            // What the owner wrote is one block: its name comes along.
+            if matches!(talk[start], Block::Literal(_)) { start.saturating_sub(1) } else { start }
+        }
+        _ => message,
+    }
 }
 
 /// Who said what, and the model's tool calls where they happened.
@@ -415,6 +421,7 @@ fn render(store: &Path, chat: &chat::Chat, reading: &mut Reading) -> Vec<Block> 
             "cut" => "Answer so far (cut off)",
             _ => "AssCode",
         };
+        debug_assert_eq!(is_owner(name), matches!(message.role.as_str(), "you" | "steer"));
         if message.role == "model"
             && let Some(n) = message.turn
         {
@@ -470,7 +477,23 @@ fn render(store: &Path, chat: &chat::Chat, reading: &mut Reading) -> Vec<Block> 
     blocks
 }
 
-/// Draw one block at the end of the view: names in bold, text as text.
+/// The names over what the owner wrote.
+fn is_owner(name: &str) -> bool {
+    matches!(name, "You" | "You · correction")
+}
+
+/// The tint behind the owner's messages: the desktop's accent, see-through so the glass still shows.
+fn owner_tint(view: &gtk::TextView) -> gtk::gdk::RGBA {
+    // Deprecated without a replacement: a text tag takes a colour, not a style class.
+    #[allow(deprecated)]
+    let accent = ["accent_bg_color", "theme_selected_bg_color"]
+        .into_iter()
+        .find_map(|name| view.style_context().lookup_color(name))
+        .unwrap_or(gtk::gdk::RGBA::new(0.21, 0.52, 0.89, 1.));
+    accent.with_alpha(0.18)
+}
+
+/// Draw one block at the end of the view: names in bold, text as text, the owner's messages on a tint.
 fn draw_block(view: &gtk::TextView, block: &Block, previous: Option<&Block>) {
     let first = previous.is_none();
     let buffer = view.buffer();
@@ -497,6 +520,9 @@ fn draw_block(view: &gtk::TextView, block: &Block, previous: Option<&Block>) {
             let from = buffer.iter_at_offset(start);
             buffer.apply_tag_by_name("who", &from, &end);
             buffer.insert(&mut end, "\n");
+            if is_owner(name) {
+                buffer.apply_tag_by_name("owner", &buffer.iter_at_offset(start), &end);
+            }
         }
         Block::Text(text) => {
             // The model spoke, used tools and spoke again: its comments stay apart.
@@ -512,7 +538,14 @@ fn draw_block(view: &gtk::TextView, block: &Block, previous: Option<&Block>) {
             markdown::insert(view, text);
         }
         // Your own messages get the same Markdown rendering as answers, so fenced code shows as a code box.
-        Block::Literal(text) => markdown::insert(view, text.trim_end()),
+        Block::Literal(text) => {
+            let start = end.offset();
+            markdown::insert(view, text.trim_end());
+            // AssCode's own notices are literal too.
+            if matches!(previous, Some(Block::Name(name)) if is_owner(name)) {
+                buffer.apply_tag_by_name("owner", &buffer.iter_at_offset(start), &buffer.end_iter());
+            }
+        }
         Block::Tool { .. } => {}
     }
 }
@@ -636,7 +669,9 @@ pub fn build(
     title_line.set_xalign(0.0);
     title_line.set_ellipsize(pango::EllipsizeMode::End);
     title_line.set_max_width_chars(48);
-    title_line.add_css_class("dim-label");
+    let bold = pango::AttrList::new();
+    bold.insert(pango::AttrInt::new_weight(pango::Weight::Semibold));
+    title_line.set_attributes(Some(&bold));
     // The title row: the session title, and the New chat and Open chat buttons on the right.
     let title_row = crate::fit::row(6);
     title_line.set_hexpand(true);
@@ -693,6 +728,7 @@ pub fn build(
         .build();
     view.set_widget_name("chat-view");
     view.buffer().create_tag(Some("who"), &[("weight", &700i32)]);
+    view.buffer().create_tag(Some("owner"), &[("paragraph-background-rgba", &owner_tint(&view))]);
     markdown::setup(&view.buffer());
     let follow = gtk::CheckButton::with_label("Follow new output while the agent replies");
     follow.set_widget_name("chat-follow");
@@ -2066,6 +2102,17 @@ mod tests {
         let mut long = vec![Block::Name("Claude".into())];
         long.extend((0..500).map(|_| Block::Text("y".repeat(1000))));
         assert!(window_start(&long) > 400);
+    }
+
+    #[test]
+    fn a_message_too_long_to_lay_out_whole_keeps_its_name() {
+        let talk = [
+            Block::Name("You".into()),
+            Block::Literal("x".repeat(ROOM * 3)),
+            Block::Name("Claude".into()),
+            Block::Text("answer".into()),
+        ];
+        assert_eq!(window_start(&talk), 0);
     }
 
     #[test]

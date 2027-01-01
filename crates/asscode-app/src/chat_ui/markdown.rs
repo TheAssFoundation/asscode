@@ -18,6 +18,12 @@ pub(super) fn setup(b: &gtk::TextBuffer) {
         Some("heading"),
         &[("pixels-above-lines", &9i32), ("pixels-below-lines", &4i32), ("scale", &1.25f64), ("weight", &700i32)],
     );
+    // A line that is only bold: what models mostly write where a heading belongs.
+    b.create_tag(
+        Some("subheading"),
+        &[("pixels-above-lines", &10i32), ("pixels-below-lines", &3i32), ("scale", &1.12f64), ("weight", &700i32)],
+    );
+    b.create_tag(Some("item"), &[("pixels-above-lines", &3i32)]);
     b.create_tag(Some("strong"), &[("weight", &700i32)]);
     b.create_tag(Some("em"), &[("style", &gtk::pango::Style::Italic)]);
     b.create_tag(Some("strike"), &[("strikethrough", &true)]);
@@ -43,6 +49,17 @@ fn emit(out: &mut Vec<Piece>, text: &str, styles: &[&'static str]) {
     out.push(Piece::Text(text.to_owned(), styles.to_vec()));
 }
 
+/// Whether the paragraph whose events follow has a first line that is bold and nothing else.
+fn starts_with_bold_line(paragraph: &[Event]) -> bool {
+    if paragraph.first() != Some(&Event::Start(Tag::Strong)) {
+        return false;
+    }
+    let Some(end) = paragraph.iter().position(|event| *event == Event::End(TagEnd::Strong)) else { return false };
+    let breaks = |event: &Event| matches!(event, Event::SoftBreak | Event::HardBreak);
+    !paragraph[..end].iter().any(breaks)
+        && paragraph.get(end + 1).is_some_and(|next| breaks(next) || *next == Event::End(TagEnd::Paragraph))
+}
+
 pub(super) fn pieces(input: &str) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut styles: Vec<&'static str> = Vec::new();
@@ -51,9 +68,21 @@ pub(super) fn pieces(input: &str) -> Vec<Piece> {
     let mut newline = true;
     // The code block being read: (language, text so far).
     let mut code: Option<(String, String)> = None;
-    for event in
+    let events: Vec<Event> =
         Parser::new_ext(input, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS)
-    {
+            .collect();
+    // How many lists and quotes are open, and the bold text that is a subheading.
+    let (mut nested, mut subheading) = (0usize, None);
+    for (index, event) in events.iter().enumerate() {
+        match event {
+            Event::Start(Tag::List(_) | Tag::BlockQuote(_)) => nested += 1,
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_)) => nested -= 1,
+            Event::Start(Tag::Paragraph) if nested == 0 && starts_with_bold_line(&events[index + 1..]) => {
+                subheading = Some(index + 1);
+            }
+            _ => {}
+        }
+        let event = event.clone();
         if let (Some((_, body)), Event::Text(t)) = (code.as_mut(), &event) {
             body.push_str(t);
             continue;
@@ -62,7 +91,7 @@ pub(super) fn pieces(input: &str) -> Vec<Piece> {
             Event::Start(tag) => {
                 match tag {
                     Tag::Heading { .. } => styles.push("heading"),
-                    Tag::Strong => styles.push("strong"),
+                    Tag::Strong => styles.push(if subheading == Some(index) { "subheading" } else { "strong" }),
                     Tag::Emphasis => styles.push("em"),
                     Tag::Strikethrough => styles.push("strike"),
                     Tag::CodeBlock(kind) => {
@@ -81,6 +110,7 @@ pub(super) fn pieces(input: &str) -> Vec<Piece> {
                         lists.push(n);
                     }
                     Tag::Item => {
+                        styles.push("item");
                         emit(&mut out, &"  ".repeat(lists.len().saturating_sub(1)), &styles);
                         if let Some(Some(n)) = lists.last_mut() {
                             emit(&mut out, &format!("{n}. "), &styles);
@@ -88,6 +118,7 @@ pub(super) fn pieces(input: &str) -> Vec<Piece> {
                         } else {
                             emit(&mut out, "• ", &styles);
                         }
+                        styles.pop();
                         newline = false;
                     }
                     Tag::BlockQuote(_) => emit(&mut out, "│ ", &styles),
@@ -277,4 +308,57 @@ fn indented_and_unlabelled_code_still_boxed() {
             Piece::Code { lang: String::new(), code: "x".into() },
         ]
     );
+}
+
+/// The text of every run that carries `style`.
+#[cfg(test)]
+fn styled(input: &str, style: &str) -> Vec<String> {
+    let run = |piece| match piece {
+        Piece::Text(text, styles) if styles.contains(&style) => Some(text),
+        _ => None,
+    };
+    pieces(input).into_iter().filter_map(run).collect()
+}
+
+#[test]
+fn a_line_that_is_only_bold_is_a_subheading() {
+    for input in [
+        "**What it shows**",
+        "**What it shows**\n- one\n- two",
+        "**What it shows**\n\n- one",
+        "**What it shows**\nThe text goes on here.",
+        "**What it shows**  \nThe text goes on here.",
+        "Before.\n\n**What it shows**\n\nAfter.",
+    ] {
+        assert_eq!(styled(input, "subheading"), ["What it shows"], "{input:?}");
+        assert!(styled(input, "strong").is_empty(), "{input:?}");
+    }
+    assert_eq!(styled("**Run `make` first**\ntext", "subheading").concat(), "Run make first");
+}
+
+#[test]
+fn bold_inside_other_text_is_no_subheading() {
+    for input in [
+        "**Live changes:** I switched it over",
+        "**One** and **two**",
+        "Text first\n**then bold**",
+        "- **In a list item**",
+        "- **In a list item**\n  with more text",
+        "1. one\n\n   **Second paragraph of an item**",
+        "| **a** | b |\n|---|---|\n| **c** | d |",
+        "> **Quoted**",
+        "**A bold paragraph\nof two lines**",
+    ] {
+        assert!(styled(input, "subheading").is_empty(), "{input:?}");
+        assert!(!styled(input, "strong").is_empty(), "{input:?}");
+    }
+}
+
+#[test]
+fn each_list_item_starts_with_the_item_style_and_no_extra_lines() {
+    let input = "Before\n\n- one\n- two\n  - nested\n\n1. first\n2. second";
+    assert_eq!(styled(input, "item").concat(), "• •   • 1. 2. ");
+    let text: String =
+        pieces(input).into_iter().filter_map(|p| if let Piece::Text(s, _) = p { Some(s) } else { None }).collect();
+    assert_eq!(text, "Before\n• one\n• two\n  • nested\n1. first\n2. second\n");
 }

@@ -133,6 +133,7 @@ asscode/
 - packaging/release-notes/v1.0.50-1.md: release notes of 1.0.50-1
 - dist/nav-fix/: test.sh, build.sh, logs of 1.0.50-2 (AC-59, the icon rail); local, not in git
 - dist/tiles/: fast.sh (window tests in parallel), sheet.sh, pictures of every page at every tile size (AC-60); local
+- dist/chat-polish/: fast.sh, unit.sh, build.sh, before and after pictures, review page (AC-62); local
 - packaging/release-notes/v1.0.51-1.md: release notes of 1.0.51-1
 - packaging/release-notes/v1.0.50-2.md: release notes of 1.0.50-2
 - dist/v1049-6/: build.sh, install.sh, logs of 1.0.49-6 (AC-55, AC-56); local, not in git

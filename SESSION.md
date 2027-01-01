@@ -1,5 +1,12 @@
 # Session
 
+## 2027-01-01 EST: AC-62, chat polish (1.0.53-1)
+
+The tint is a text tag (`owner`) with the desktop's accent at 18 %, read once when the window opens, so a changed accent
+shows after a restart. GTK draws it from the text's left edge to its right edge, not into the 8 px margins.
+Window tests and pictures: `dist/chat-polish/fast.sh` (`ASSCODE_TEXT=150` for another text size, `THEME=folder` for
+another theme). Next: the owner's look on the real desktop. Going back: asscode-1.0.52-1 in dist/.
+
 ## 2027-01-01 EST: AC-61, plan ring tips open above (1.0.52-1)
 
 GTK cannot be told to put a tooltip above, so the rail's rings use `ring::tip_above` (a popover with the theme's tooltip

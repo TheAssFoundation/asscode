@@ -2748,19 +2748,8 @@ fn outside(root: &gtk::Widget, widget: &gtk::Widget, frame: (f32, f32, f32, f32)
     }
 }
 
-/// The owner's desktop tiles every window and never asks what size a program would like (1 January 2027: "make asscode
-/// conform"). At each tile size every page must lie inside the window. ASSCODE_RESIZE is wlr-randr: the invisible
-/// display keeps the window as large as itself, so its size is the tile's.
-#[test]
-#[ignore = "isolated GTK display that ASSCODE_RESIZE can resize"]
-fn every_page_fits_every_tile() {
-    use asscode_core::chat;
-    use std::os::unix::fs::PermissionsExt;
-    if !in_own_process("every_page_fits_every_tile") {
-        return;
-    }
-    let randr = std::env::var_os("ASSCODE_RESIZE").expect("ASSCODE_RESIZE");
-    // The owner's theme and font, when given.
+/// The owner's theme and font, when given (ASSCODE_THEME_FROM: a folder with gtk.css and settings.ini).
+fn owners_theme() {
     if let Some(from) = std::env::var_os("ASSCODE_THEME_FROM").map(PathBuf::from) {
         let to = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("gtk-4.0");
         fs::create_dir_all(&to).unwrap();
@@ -2776,12 +2765,32 @@ fn every_page_fits_every_tile() {
         settings.extend(icons.map(|name| format!("gtk-icon-theme-name={name}")));
         fs::write(to.join("settings.ini"), settings.join("\n")).unwrap();
     }
+}
+
+/// ASSCODE_TEXT: another text size than the owner's 120 %.
+fn owners_text_size() -> Option<u16> {
+    Some(std::env::var("ASSCODE_TEXT").map_or(120, |size| size.parse().unwrap()))
+}
+
+/// The owner's desktop tiles every window and never asks what size a program would like (1 January 2027: "make asscode
+/// conform"). At each tile size every page must lie inside the window. ASSCODE_RESIZE is wlr-randr: the invisible
+/// display keeps the window as large as itself, so its size is the tile's.
+#[test]
+#[ignore = "isolated GTK display that ASSCODE_RESIZE can resize"]
+fn every_page_fits_every_tile() {
+    use asscode_core::chat;
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("every_page_fits_every_tile") {
+        return;
+    }
+    let randr = std::env::var_os("ASSCODE_RESIZE").expect("ASSCODE_RESIZE");
+    owners_theme();
     gtk::init().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let store = tmp.path().join("store");
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
-    Layout { text_size: Some(120), ..Default::default() }.save(&store).unwrap();
+    Layout { text_size: owners_text_size(), ..Default::default() }.save(&store).unwrap();
     // A chat with long lines, a code block and tool calls.
     let made = chat::create(&store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
     let turn = chat::send(&store, &made.id, "Make the window fit the tile it is given, whatever its size is").unwrap();
@@ -3175,6 +3184,227 @@ fn session_tabs_few() {
     let proof = std::env::var_os("ASSCODE_LONG_PROOF").map(PathBuf::from);
     if let Some(dir) = &proof {
         wait_for(|| capture_view(&win, &win.child().unwrap(), &dir.join("tabs-few.png")).is_ok());
+    }
+    win.close();
+}
+
+/// A chat with these messages (role, text), open in a tab.
+fn chat_with(store: &std::path::Path, title: &str, messages: &[(&str, &str)]) -> PathBuf {
+    use asscode_core::chat;
+    let mut made = chat::create(store, asscode_providers::Provider::Claude, Some("test model".into()), None).unwrap();
+    made.title = title.into();
+    chat::save(store, &made).unwrap();
+    chat::save_tabs(store, std::slice::from_ref(&made.id)).unwrap();
+    chat::save_focus(store, Some(&made.id)).unwrap();
+    let log = store.join("chats").join(&made.id).join("messages.jsonl");
+    messages.iter().for_each(|(role, text)| say(&log, role, text));
+    log
+}
+
+fn say(log: &std::path::Path, role: &str, text: &str) {
+    use std::io::Write;
+    let message = asscode_core::chat::Message { role: role.into(), text: text.into(), time: 1_798_800_000, turn: None };
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+    writeln!(file, "{}", serde_json::to_string(&message).unwrap()).unwrap();
+}
+
+/// Every line of the conversation is tinted when it is the owner's, his name and code boxes included, and only then.
+/// Returns how many lines each speaker has.
+#[track_caller]
+fn check_tint(view: &gtk::TextView) -> std::collections::HashMap<&'static str, usize> {
+    let buffer = view.buffer();
+    let (mut speaker, mut seen) = ("", std::collections::HashMap::new());
+    for line in 0..buffer.line_count() {
+        let start = buffer.iter_at_line(line).unwrap();
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let text = buffer.slice(&start, &end, true);
+        let names = ["You", "You · correction", "AssCode", "Claude", "Answer so far (cut off)"];
+        // An answer can hold a line that only says "You"; a name is drawn with its own tag.
+        let named = start.tags().iter().any(|tag| tag.name().is_some_and(|tag| tag == "who"));
+        if let Some(name) = names.into_iter().find(|name| named && *name == text) {
+            speaker = name;
+        }
+        let tint = start.tags().into_iter().filter_map(|tag| tag.paragraph_background_rgba()).next_back();
+        let his = speaker.starts_with("You") && !text.is_empty();
+        assert_eq!(tint.is_some(), his, "line {line} of {speaker}: {text:?}");
+        if let Some(tint) = tint {
+            assert!((0.1..0.3).contains(&tint.alpha()), "the glass must show through: {tint}");
+        }
+        *seen.entry(speaker).or_insert(0) += 1;
+        if text.contains('\u{fffc}') {
+            *seen.entry(if his { "his code" } else { "other code" }).or_insert(0) += 1;
+        }
+    }
+    seen
+}
+
+#[test]
+#[ignore = "isolated GTK display"]
+fn the_owners_messages_are_tinted() {
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("the_owners_messages_are_tinted") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let long = "A sentence that fills the conversation. ".repeat(150);
+    let mut messages: Vec<(&str, &str)> = [("you", long.as_str()), ("model", long.as_str())].repeat(12);
+    messages.extend([
+        ("you", "Look at this\n\nAttached: picture.png (2 MB)\n\n```sh\nmake\n```\nand tell me"),
+        ("model", "**What it shows**\n- a list\n\n```sh\nmake\n```\nYou"),
+        ("steer", "No, the other one"),
+        ("cut", "Half an answer"),
+        ("error", "Stopped by you."),
+    ]);
+    let log = chat_with(&store, "Tint", &messages);
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let view = widget::<gtk::TextView>(&root, "chat-view");
+    let text = || {
+        let buffer = view.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+    };
+    wait_for(|| text().contains("Stopped by you."));
+    let seen = check_tint(&view);
+    for name in ["You", "You · correction", "AssCode", "Answer so far (cut off)", "his code"] {
+        assert!(seen.get(name).is_some_and(|lines| *lines > 0), "{name} is not shown: {seen:?}");
+    }
+    // New messages are added to what is there.
+    say(&log, "model", "A new answer");
+    say(&log, "you", "A new question\n\n```\ncode\n```");
+    wait_for(|| text().contains("A new question"));
+    check_tint(&view);
+    say(&log, "error", "A new notice");
+    wait_for(|| text().contains("A new notice"));
+    check_tint(&view);
+    // Earlier messages draw everything again.
+    let before = text().len();
+    widget::<gtk::Button>(&root, "chat-earlier").emit_clicked();
+    wait_for(|| text().len() > before);
+    check_tint(&view);
+    win.close();
+}
+
+#[test]
+#[ignore = "isolated GTK display"]
+fn title_and_store_path_are_easy_to_read() {
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("title_and_store_path_are_easy_to_read") {
+        return;
+    }
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    chat_with(&store, "A title", &[("you", "hello")]);
+    open(&app, store.clone(), None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let title = widget::<gtk::Label>(&root, "chat-title");
+    wait_for(|| title.text() == "A title");
+    assert!(!title.has_css_class("dim-label"));
+    assert_eq!(title.ellipsize(), gtk::pango::EllipsizeMode::End);
+    let bold = title.attributes().is_some_and(|all| {
+        all.attributes().iter().any(|one| {
+            one.downcast_ref::<gtk::pango::AttrInt>()
+                .is_some_and(|one| one.type_() == gtk::pango::AttrType::Weight && one.value() == 600)
+        })
+    });
+    assert!(bold, "the title is not semibold");
+
+    assert!(!has_label_starting(&root, "Local store:"), "the path still stands at the bottom of the window");
+    let path = widget::<gtk::Label>(&root, "store-path");
+    assert_eq!(path.text(), store.display().to_string());
+    assert!(path.is_selectable());
+    show_page(&root, "settings");
+    wait_for(|| path.is_mapped());
+    widget::<gtk::Button>(&root, "copy-store-path").emit_clicked();
+    let copied = Rc::new(RefCell::new(None));
+    let got = Rc::clone(&copied);
+    path.clipboard().read_text_async(gio::Cancellable::NONE, move |text| *got.borrow_mut() = text.ok().flatten());
+    wait_for(|| copied.borrow().is_some());
+    assert_eq!(copied.borrow().as_deref(), Some(store.display().to_string().as_str()));
+    win.close();
+}
+
+/// Pictures of one chat and the Settings page at three tile sizes, for the eye (ASSCODE_LONG_PROOF: where they go).
+#[test]
+#[ignore = "isolated GTK display that ASSCODE_RESIZE can resize"]
+fn chat_pictures() {
+    use std::os::unix::fs::PermissionsExt;
+    if !in_own_process("chat_pictures") {
+        return;
+    }
+    let randr = std::env::var_os("ASSCODE_RESIZE").expect("ASSCODE_RESIZE");
+    let proof = PathBuf::from(std::env::var_os("ASSCODE_LONG_PROOF").expect("ASSCODE_LONG_PROOF"));
+    owners_theme();
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    Layout { text_size: owners_text_size(), ..Default::default() }.save(&store).unwrap();
+    chat_with(
+        &store,
+        "Why the water shader flickers at the shore",
+        &[
+            ("you", "The water flickers at the shore, can you look at it?\n\n```sh\nmake shaders\n```"),
+            (
+                "model",
+                "I compared the two captures and found the cause.\n\n**What it shows**\n\
+                 - **Depth:** the shore and the water are at nearly the same depth, so which one wins changes from frame to frame.\n\
+                 - The flicker stops as soon as the camera stands still, and comes back with the smallest movement.\n\
+                 - It is the same on both quality settings.\n\n\
+                 **What I changed**\nThe water now sits a little lower where it meets the land.\n\n\
+                 **Live changes:** I switched the preview to the new shader.\n\n## Still open\n\
+                 1. Waves at night\n2. The far shore",
+            ),
+            ("steer", "Leave the far shore alone"),
+            ("error", "Stopped by you."),
+        ],
+    );
+    let app = gtk::Application::new(Some("org.asscode.Desktop.Test"), gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    open(&app, store, None).unwrap();
+    let win = app.active_window().unwrap();
+    let root = win.clone().upcast::<gtk::Widget>();
+    let settle = |ms: u128| {
+        let since = Instant::now();
+        wait_for(|| since.elapsed().as_millis() >= ms);
+    };
+    let scroll = widget::<gtk::TextView>(&root, "chat-view")
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .unwrap();
+    for (tile, width, height) in [("half", 1272, 1384), ("quarter", 1272, 688), ("sixteenth", 632, 340)] {
+        let size = format!("{width}x{height}");
+        let done = std::process::Command::new(&randr).args(["--output", "HEADLESS-1", "--custom-mode", &size]).status();
+        assert!(done.unwrap().success());
+        show_chat_page(&root);
+        settle(1000);
+        let shoot = |name: &str| {
+            let path = proof.join(format!("{tile}-{name}.png"));
+            wait_for(|| capture_view(&win, &root, &path).is_ok());
+        };
+        shoot("chat-end");
+        scroll.vadjustment().set_value(0.);
+        settle(400);
+        shoot("chat-top");
+        show_page(&root, "settings");
+        settle(400);
+        shoot("settings");
     }
     win.close();
 }
