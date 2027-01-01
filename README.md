@@ -129,13 +129,10 @@ yet, AssCode says so first and opens the sign-in in Settings. The check runs aga
 cargo build --locked --workspace
 python3 tests/kernel_policy.py
 python3 tests/gameplay_gates.py
-python3 tests/policy_hooks.py
-python3 tests/policy_hooks.py --complex
 python3 tests/supervisor.py --portable
-python3 tests/opencode_transfer.py
 ```
 
-Native build requirements: Rust, system SQLite, Git, Python 3 and Bubblewrap with unprivileged user namespaces enabled. The compatibility tests also use OpenCode **2.5.0** and Python Pillow. On the owner's machine `tests/supervisor.py` also tests the installed handoff and intern guards in isolation. No test reaches an external model provider.
+Native build requirements: Rust, system SQLite, Git, Python 3 and Bubblewrap with unprivileged user namespaces enabled. On the owner's machine `tests/supervisor.py` also tests the installed handoff and intern guards in isolation. No test reaches an external model provider.
 
 ## Install the CLI
 
@@ -344,8 +341,6 @@ The **GitHub** page works on repositories in your Folders:
 - **Open pull request…** appears for a branch that is on GitHub.
 
 ### Working with an agent
-
-[The review page](docs/gate5-review.html) lists what the tests establish and what still needs real jobs.
 
 - In **New job**, enable tools and optionally enter the absolute path of a clean Git root in a writable folder. Tool paths are relative to a separate worktree. Its policy omits registered commands and external servers. In **Review**, inspect the branch diff and choose **Merge** or **Discard**. Both retain the branch. A dirty destination, changed branch or overlapping paths can block a merge. Approval remains a separate owner action.
 - Choose a different cloud provider for an optional advisory review. The reviewer receives up to 48,000 characters of diff without tools. This sends project changes to that provider and uses its allowance. The option defaults to off.

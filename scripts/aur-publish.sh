@@ -2,8 +2,8 @@
 # With --check, verify without loading AUR credentials or uploading. With no arguments, publish.
 set -euo pipefail
 case "$*" in
-    ''|--check|--check-gpu) ;;
-    *) echo 'usage: aur-publish.sh [--check|--check-gpu]' >&2; exit 2 ;;
+    ''|--check) ;;
+    *) echo 'usage: aur-publish.sh [--check]' >&2; exit 2 ;;
 esac
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 work="$(mktemp -d)"
@@ -30,9 +30,6 @@ source_version=$(tar -xOzf "$file" "asscode-$commit/Cargo.toml" | sed -n 's/^ver
 [[ -n "$version" && -n "$revision" && "$source_version" == "$version-$revision" ]] || {
     echo "Archive version $source_version differs from recipe $version-$revision" >&2; exit 1;
 }
-if [[ ${1:-} == --check-gpu ]]; then
-    python3 "$repo_root/scripts/verify-gpu/check.py" "$file" "$sha"
-fi
 if (( $# )); then
     echo "Verified AssCode $version-$revision source at $commit. No upload."
     exit 0

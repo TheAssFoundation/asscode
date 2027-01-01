@@ -52,12 +52,6 @@ The script checks the source pin, creates the tag if absent, waits for the relea
 verifies the checksum and GitHub provenance against that commit, then runs the AUR publisher.
 You can repeat it with the same commit. It stops if the tag disagrees or the AUR has other changes.
 
-## Optional Vulkan cross-check
-
-Run `scripts/aur-publish.sh --check-gpu` on a Linux x86_64 machine with a hardware Vulkan compute device, Python 3.10+, `g++`, Vulkan headers and loader, `glslc` and `spirv-val`. It performs the standard source checks first. It compiles the local helper and shader in a temporary directory, then compares the Vulkan SHA-256 result for each regular file, the complete compressed archive and boundary vectors with Python's `hashlib.sha256`. A missing GPU, unsupported input, short result or mismatch fails the optional command. It never publishes.
-
-One invocation processes one message. SHA-256 chains blocks within each message, so large individual files limit parallelism. The optional verifier caps messages at 2 MiB minus 9 bytes, total uncompressed file data at 48 MiB and the batch at 8192 entries including test vectors and the archive. It reads regular files directly from the verified archive in memory. The checksum helper and `spirv-val` are independent of the desktop renderer.
-
 ## GitHub releases
 
 Push `vX.Y.Z-N` on the reviewed commit containing the matching AUR pin. The workflow checks the tag, workspace, AUR metadata, both binaries and tarball checksum. It requests a keyless GitHub Actions attestation and publishes the stable release as **Latest**. The dash denotes the Arch revision here.

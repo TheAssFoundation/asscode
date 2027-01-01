@@ -64,7 +64,6 @@ asscode/
 │   │   └── src/desktop.rs     # Opt-in host Bash, session environment, process-group supervision and output capture
 │   └── asscode-store/         # SQLite handoffs, sessions, command approvals, owner settings (settings.rs), memory notes (memory.rs), owner questions (questions.rs), folders to open for open_path (opens.rs), messages for tell_owner (announcements.rs)
 ├── docs/                      # Purpose, architecture, policy, providers, tools (MCP); screenshots/ for the README
-│   ├── gate5-review.html      # Self-contained Gate 5 development evidence and remaining host checks
 │   ├── screenshots/attachments.png # Chat file selection and picture thumbnail
 │   ├── screenshots/decision.png # Opaque decision panel
 │   └── screenshots/native-gtk.png # GTK desktop preview
@@ -91,15 +90,10 @@ asscode/
 │   ├── unreal-run-guard.service # User service that closes a second editor started around the gate
 │   ├── install.sh             # Per-user install, update and uninstall
 │   └── tests/test_unreal_run.py # Made-up process table plus real processes under a test-only program name
-├── prototype/                 # Isolated OpenCode compatibility regression adapter
 ├── scripts/                   # Per-user CLI, GTK launcher and web search (SearXNG) installers; e2e-job.sh (a real job end to end, claude|openai|ollama); package-tarball.sh (release tarball); aur-publish.sh (push packaging/aur to the AUR)
-│   ├── verify-gpu/            # Optional independent SHA-256 cross-check, outside the app and package dependencies
-│   │   ├── check.py           # Verify the archive, batch files and test vectors, compare Vulkan against hashlib
-│   │   ├── batch.cpp          # Dispatch the compute shader on a hardware Vulkan device and return digest words
-│   │   └── sha256.comp        # SHA-256 compression, one padded message per invocation
 │   ├── finish-release.sh      # Verify the reviewed release, tag it, check GitHub provenance and publish the AUR recipe
 │   └── check-shared-context.sh # Owner-side check of the shared context rules and CLIs, apart from the installed AssCode
-└── tests/                     # Kernel, gameplay contracts, red team, recovery, sessions, web helper, fake_ollama.py (CI only)
+└── tests/                     # Kernel, gameplay contracts, red team, recovery, sessions, web helper
     ├── gate5_budget.py        # Synthetic depleted meter and two queued provider steps, no model requests
     └── gate5_providers.py     # Opt-in installed desktop test with both plan providers and reciprocal reviews
 ```
